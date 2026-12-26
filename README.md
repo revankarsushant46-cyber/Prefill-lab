@@ -197,6 +197,76 @@ The simulator stores only the previous token timestamp and largest gap for
 each active session. Exact pacing percentiles require two arrays sized to
 requests with intervals, not arrays of every token timestamp.
 
+## Search configuration tradeoffs
+
+A routing policy that wins at one batch size or prefill chunk size may lose
+at another. Opt into a bounded configuration sweep rather than running
+separate commands and manually collecting results. Every candidate replays
+the **same** immutable trace from empty caches, with the same replica count,
+active-KV and prefix-cache capacities, model time constants and SLOs.
+
+```sh
+go run ./cmd/prefill-lab -requests 2000 -seed 42 -policies balanced,least-work -splits 0,4 -sweep-batches 8,24 -sweep-prefill-budgets 256,768 -format json
+go run ./cmd/prefill-lab -trace examples/kv-backfill.jsonl -replicas 1 -batch 4 -prefill-budget 8 -prefill-rate 1000000 -step-overhead-us 1 -decode-step-us 5 -cache-blocks 0 -active-kv-tokens 8 -policies round-robin -sweep-kv-bypass-limits 0,1
+```
+
+The optional axes are `-sweep-batches`, `-sweep-prefill-budgets` and
+`-sweep-kv-bypass-limits`. Each takes a comma-separated integer list.
+An omitted axis uses the usual single setting; an explicitly swept axis
+cannot also be set with its single-setting flag. Grid order is batch →
+prefill budget → bypass limit → split → policy, in the supplied list
+orders, regardless of parallel execution. A positive bypass candidate
+requires a positive fixed active-KV capacity.
+
+The sweep validates every configuration before replay, rejects repeated
+axis values and caps the Cartesian product at **64 scenarios**, the total
+request/scenario product at two million, and concurrent replays at eight.
+The bound counts request replays, not all simulated compute iterations;
+use small traces for rapid iteration. Work is grouped by configuration
+and each group uses the existing parallel policy/split worker pool.
+If any replay fails or the run is cancelled, no partial frontier is emitted.
+The ordinary (non-sweep) CLI and its JSON schema are unchanged.
+
+A candidate is marked Pareto-optimal if no other candidate is no worse
+on every objective and strictly better on at least one:
+
+- Minimize p95 time to first token and p95 end-to-end latency.
+- Minimize p95 TPOT when the trace has multi-token outputs.
+- Maximize SLO goodput, comparing the exact fraction SLO passes / simulated
+  duration rather than rounded decimal rates.
+
+No arbitrary score weights are used. Tied configurations remain on the
+frontier; dominated rows name a specific dominating scenario. Since all
+scenarios have the same model-visible requests, TPOT eligibility is the
+same throughout. The small grid uses a direct O(scenarios²) dominance
+scan. This is a frontier **within the explored configurations** and
+model objectives, not a proof of global optimum or a measurement of
+hardware efficiency. It does not rank real cost or actual GPU VRAM.
+
+Sweep JSON uses `kind: configuration_sweep`, schema version 1, full
+configuration and existing metrics for each scenario, explicit objectives,
+a list of frontier IDs and one dominating witness per dominated scenario.
+It includes a SHA-256 fingerprint of the normalized replay input: a
+versioned, fixed-width encoding of block size, request count, arrival
+times, prompt/output lengths and ordered compiled prefix-block IDs.
+The digest verifies replay input identity, not the original trace file's
+bytes or the identity of its author. It deliberately excludes file paths,
+tenant strings, and textual serialization. This is not a privacy guarantee
+for a shared digest; keep confidential workload fingerprints private.
+The seeded generator's options are also included for synthetic runs.
+
+For an exact regression case, compare batch sizes one and two using
+`examples/kv-capacity.jsonl` with no active-KV capacity limit:
+
+```sh
+go run ./cmd/prefill-lab -trace examples/kv-capacity.jsonl -replicas 1 -sweep-batches 1,2 -prefill-budget 8 -prefill-rate 1000000 -step-overhead-us 1 -decode-step-us 5 -cache-blocks 0 -policies round-robin
+```
+
+The two-request virtual-clock fixture gives 22 µs versus 15 µs p95
+end-to-end latency, with all SLOs met in both. Batch two dominates batch
+one in the tested grid; the regression test verifies the witness and
+frontier. These are simulated timing expectations, not GPU benchmarks.
+
 ## Trace input
 
 Supply arrival-ordered JSON Lines using microseconds relative to the start of the trace. Records with the same timestamp retain their input order.

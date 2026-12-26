@@ -76,6 +76,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	names := flags.String("policies", "round-robin,least-work,cache-first,balanced", "comma-separated routing policies")
 	parallel := flags.Int("parallel", min(4, runtime.GOMAXPROCS(0)), "maximum concurrent replays")
 	format := flags.String("format", "table", "output format (table or json)")
+	sweep := registerSweepFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -99,12 +100,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	grid, err := sweep.grid(flags, config, policies, splits, *parallel)
+	if err != nil {
+		return err
+	}
 	output := report{
 		SchemaVersion: 1, Config: config, Splits: splits,
 		Parallel: min(*parallel, len(policies)*len(splits)),
 	}
 	var requests []sim.Request
 	if *trace == "" {
+		if grid != nil {
+			if err := grid.validateWorkload(synthetic.Requests); err != nil {
+				return err
+			}
+		}
 		output.Source, output.Synthetic = "synthetic", &synthetic
 		requests, err = workload.Generate(ctx, synthetic, config.BlockTokens)
 	} else {
@@ -123,6 +133,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	if err != nil {
 		return err
+	}
+	if grid != nil {
+		sweepOutput, err := runSweep(ctx, *grid, output, requests, policies, splits)
+		if err != nil {
+			return err
+		}
+		if *format == "json" {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(sweepOutput)
+		}
+		return printSweep(stdout, sweepOutput)
 	}
 	started := time.Now()
 	output.Results, err = compare(ctx, config, requests, policies, splits, output.Parallel)
