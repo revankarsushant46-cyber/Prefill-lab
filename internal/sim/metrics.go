@@ -26,7 +26,18 @@ type Result struct {
 	ReplicaBusyPct    float64      `json:"replica_busy_pct"`
 	Iterations        int64        `json:"iterations"`
 	RouteCacheLookups int64        `json:"routing_cache_lookups"`
+	ActiveKV          ActiveKVResult `json:"active_kv"`
 	Split             *SplitResult `json:"split,omitempty"`
+}
+
+// ActiveKVResult exposes reservations rather than actual GPU memory usage.
+type ActiveKVResult struct {
+	CapacityTokensPerReplica int64   `json:"capacity_tokens_per_replica"`
+	PeakTokensPerReplica     int64   `json:"peak_reserved_tokens_per_replica"`
+	PeakPrefillTokens        int64   `json:"peak_prefill_reserved_tokens_per_replica,omitempty"`
+	PeakDecodeTokens         int64   `json:"peak_decode_reserved_tokens_per_replica,omitempty"`
+	BlockedAdmissionSteps    int64   `json:"memory_blocked_admission_steps"`
+	BlockedReplicaUS         float64 `json:"memory_blocked_replica_us"`
 }
 
 type SplitResult struct {
@@ -58,7 +69,7 @@ type measurements struct {
 
 func newMeasurements(policy Policy, count int, config Config) measurements {
 	m := measurements{
-		result: Result{Policy: policy},
+		result: Result{Policy: policy, ActiveKV: ActiveKVResult{CapacityTokensPerReplica: config.ActiveKVTokens}},
 		ttft:   make([]int64, 0, count),
 		e2e:    make([]int64, 0, count),
 		queue:  make([]int64, 0, count),

@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -77,6 +77,7 @@ func TestInvalidCLIOptionsProduceErrorsWithoutReports(t *testing.T) {
 		{"duplicate split", []string{"-splits", "0,0"}, "specified twice"},
 		{"invalid output", []string{"-format", "xml"}, "format must be"},
 		{"invalid parallel", []string{"-parallel", "0"}, "parallel must be"},
+		{"invalid active KV capacity", []string{"-active-kv-tokens", "-1"}, "active KV token capacity"},
 		{"trace conflict", []string{"-trace", "unused.jsonl", "-seed", "2"}, "cannot be combined"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -89,5 +90,36 @@ func TestInvalidCLIOptionsProduceErrorsWithoutReports(t *testing.T) {
 				t.Fatalf("invalid command emitted report: %s", stdout.String())
 			}
 		})
+	}
+}
+
+func TestActiveKVReportFromCLI(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "traffic.jsonl")
+	data := []byte("{\"arrival_us\":0,\"tenant\":\"demo\",\"prefix_blocks\":[],\"prompt_tokens\":4,\"output_tokens\":1}\n{\"arrival_us\":0,\"tenant\":\"demo\",\"prefix_blocks\":[],\"prompt_tokens\":4,\"output_tokens\":1}\n")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-trace", path, "-replicas", "1", "-batch", "2", "-prefill-budget", "8",
+		"-active-kv-tokens", "5", "-policies", "round-robin"}
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), append(args, "-format", "json"), &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	var result report
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Config.ActiveKVTokens != 5 || len(result.Results) != 1 ||
+		result.Results[0].ActiveKV.PeakTokensPerReplica != 5 ||
+		result.Results[0].ActiveKV.BlockedAdmissionSteps == 0 {
+		t.Fatalf("missing active KV report: %+v", result)
+	}
+	stdout.Reset()
+	if err := run(context.Background(), append(args, "-format", "table"), &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "Active KV reservations") || !strings.Contains(stdout.String(), "MEMORY-BLOCKED STEPS") {
+		t.Fatalf("missing active KV table: %s", stdout.String())
 	}
 }

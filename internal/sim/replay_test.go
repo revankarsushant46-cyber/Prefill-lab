@@ -2,6 +2,7 @@ package sim
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -123,5 +124,83 @@ func TestSplitTransfersFullKVWhenPrefillReusesTokens(t *testing.T) {
 	}
 	if result.ReusedTokens != 7 || result.Split.KVBytes != 256 || result.TTFT.P50 != 13 || result.TTFT.P95 != 17 {
 		t.Fatalf("wrong split cache accounting: %+v, %+v", result, result.Split)
+	}
+}
+
+func TestActiveKVCapacityLimitsConcurrentAdmission(t *testing.T) {
+	config := smallConfig()
+	config.BatchSize, config.PrefillBudget, config.CacheBlocks = 2, 8, 0
+	requests := []Request{{Prompt: 4, Output: 1}, {Prompt: 4, Output: 1}}
+	unlimited, err := Replay(context.Background(), config, requests, RoundRobin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unlimited.EndToEnd.P95 != 15 || unlimited.Queue.P95 != 0 ||
+		unlimited.ActiveKV.PeakTokensPerReplica != 10 || unlimited.ActiveKV.BlockedAdmissionSteps != 0 {
+		t.Fatalf("unexpected unlimited replay: %+v", unlimited)
+	}
+	config.ActiveKVTokens = 5
+	limited, err := Replay(context.Background(), config, requests, RoundRobin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limited.Requests != 2 || limited.EndToEnd.P95 != 22 || limited.Queue.P95 != 11 ||
+		limited.ActiveKV.CapacityTokensPerReplica != 5 || limited.ActiveKV.PeakTokensPerReplica != 5 ||
+		limited.ActiveKV.BlockedAdmissionSteps != 2 || limited.ActiveKV.BlockedReplicaUS != 11 {
+		t.Fatalf("unexpected memory-limited replay: %+v", limited)
+	}
+}
+
+func TestActiveKVCapacitySplitReleasesPrefillReservation(t *testing.T) {
+	config := smallConfig()
+	config.Replicas, config.PrefillReplicas = 2, 1
+	config.BatchSize, config.PrefillBudget = 2, 8
+	config.ActiveKVTokens = 8
+	config.KVBytesPerToken, config.FabricMiBPerSec, config.FabricLatencyUS = 1, 1, 7
+	requests := []Request{{Prompt: 4, Output: 3}, {Prompt: 4, Output: 3}, {At: 60, Prompt: 4, Output: 3}}
+	result, err := Replay(context.Background(), config, requests, Balanced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Requests != 3 || result.Split.KVBytes != 12 ||
+		result.ActiveKV.PeakPrefillTokens != 8 || result.ActiveKV.PeakDecodeTokens != 7 ||
+		result.ActiveKV.PeakTokensPerReplica != 8 || result.ActiveKV.BlockedAdmissionSteps == 0 ||
+		result.Split.DecodeQueue.P95 == 0 {
+		t.Fatalf("unexpected split reservations or backpressure: %+v", result)
+	}
+}
+
+func TestActiveKVCapacityRejectsImpossibleTrace(t *testing.T) {
+	config := smallConfig()
+	config.ActiveKVTokens = 4
+	requests := []Request{{Prompt: 4, Output: 1}}
+	for _, split := range []int{0, 1} {
+		config.Replicas, config.PrefillReplicas = 2, split
+		config.KVBytesPerToken, config.FabricMiBPerSec = 1, 1
+		_, err := Replay(context.Background(), config, requests, Balanced)
+		if err == nil || !strings.Contains(err.Error(), "requires 5 active KV tokens but capacity is 4") {
+			t.Fatalf("split=%d: expected capacity error, got %v", split, err)
+		}
+	}
+	config.ActiveKVTokens = -1
+	if config.Validate() == nil {
+		t.Fatal("negative capacity must be rejected")
+	}
+}
+
+func TestActiveKVCapacityDoesNotDiscountCachedPrefix(t *testing.T) {
+	config := smallConfig()
+	config.ActiveKVTokens = 10
+	requests := []Request{
+		{Blocks: []uint64{1, 2}, Prompt: 8, Output: 2},
+		{At: 22, Blocks: []uint64{1, 2}, Prompt: 8, Output: 2},
+	}
+	result, err := Replay(context.Background(), config, requests, CacheFirst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.ReusedTokens != 7 || result.ActiveKV.PeakTokensPerReplica != 10 ||
+		result.ActiveKV.BlockedAdmissionSteps != 0 || result.Requests != 2 {
+		t.Fatalf("reservation should remain conservative when prefill compute is reused: %+v", result)
 	}
 }

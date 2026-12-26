@@ -59,6 +59,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags.IntVar(&config.Replicas, "replicas", config.Replicas, "number of inference replicas")
 	splitList := flags.String("splits", "0", "comma-separated prefill replica counts (0 uses colocated replicas)")
 	flags.IntVar(&config.BatchSize, "batch", config.BatchSize, "maximum active requests per replica")
+	flags.Int64Var(&config.ActiveKVTokens, "active-kv-tokens", config.ActiveKVTokens, "active KV reserved-token capacity per replica (0 disables capacity limit)")
 	flags.IntVar(&config.CacheBlocks, "cache-blocks", config.CacheBlocks, "reusable prefix blocks per replica (0 disables reuse)")
 	flags.IntVar(&config.BlockTokens, "block-tokens", config.BlockTokens, "tokens per prefix block")
 	flags.IntVar(&config.PrefillBudget, "prefill-budget", config.PrefillBudget, "maximum prefill tokens per replica iteration")
@@ -222,6 +223,20 @@ func printTable(out io.Writer, r report) error {
 			fleetLabel(result.Split), result.Policy, result.CacheHitPercent, float64(result.Queue.P95)/1000,
 			float64(result.TTFT.P95)/1000, float64(result.TTFT.P99)/1000,
 			float64(result.EndToEnd.P95)/1000, result.SLOPercent, result.Goodput)
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	fmt.Fprintln(w, "\nActive KV reservations (tokens per replica; conservative, not physical VRAM)")
+	fmt.Fprintln(w, "FLEET\tPOLICY\tCAPACITY\tPEAK\tMEMORY-BLOCKED STEPS\tMEMORY-BLOCKED REPLICA-MS")
+	for _, result := range r.Results {
+		capacity := "unlimited"
+		if result.ActiveKV.CapacityTokensPerReplica > 0 {
+			capacity = strconv.FormatInt(result.ActiveKV.CapacityTokensPerReplica, 10)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%.1f\n", fleetLabel(result.Split), result.Policy,
+			capacity, result.ActiveKV.PeakTokensPerReplica, result.ActiveKV.BlockedAdmissionSteps,
+			result.ActiveKV.BlockedReplicaUS/1000)
 	}
 	if err := w.Flush(); err != nil || !hasSplit {
 		return err
