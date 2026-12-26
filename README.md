@@ -69,6 +69,58 @@ go run ./cmd/prefill-lab -requests 50000 -rate 160 -seed 42 -policies balanced -
 
 In this simulated burst workload, raising bandwidth cleared most of the transfer backlog while keeping the prefill bottleneck. Moving two replicas to prefill cut that queue, and the colocated fleet still had the best p95. Stage percentiles are computed independently. The p95 requests for different stages can be different requests.
 
+## Model active KV memory pressure
+
+A batch-size limit alone can admit many long prompts even when the active KV
+state would exceed the memory available to a replica. Set
+`-active-kv-tokens` to impose a separate, conservative capacity for active
+requests (0 keeps unlimited admission and still reports peak reservations).
+
+```sh
+go run ./cmd/prefill-lab -requests 10000 -seed 42 -policies balanced -active-kv-tokens 32768
+go run ./cmd/prefill-lab -requests 10000 -seed 42 -policies balanced -splits 0,4,6 -active-kv-tokens 32768 -format json
+```
+
+Colocated and decode workers reserve the entire prompt plus planned output
+length when a request is admitted. A prefill-only worker reserves the prompt
+and releases that reservation at handoff to the fabric. The decode worker
+reserves the full prompt-plus-output size again when it admits the delivered
+request. Completed requests release their reservation. A request that exceeds
+capacity even on an empty decode worker is rejected before replay; otherwise
+admission stays FIFO when the head will not fit, even if a smaller request
+behind it might fit.
+
+This intentionally models a worst-case reservation, not a physical GPU
+allocator: the future output length is known from the trace, reusable prefix
+cache blocks are managed separately, and shared prefixes do not reduce active
+reservations. Prompt KV in flight between pools is not counted in replica
+residency. No paging, swapping or actual GPU allocations are performed.
+
+The table and JSON expose the peak reserved tokens on any replica,
+memory-blocked admission iterations and summed replica-microseconds during
+which an otherwise open batch slot could not admit the queue head. The latter
+can overlap between replicas: it is not elapsed wall time and is not a
+per-request latency. JSON also includes separate prefill and decode peaks for
+split fleets. To compare with a baseline, replay the same trace or seed with
+capacity 0; the routing policies themselves do not change in this model.
+
+### Reproduce a small scheduler check
+
+The bundled [two-request trace](examples/kv-capacity.jsonl) uses two
+four-token prompts and one output token each, arriving together. Compare
+unlimited residency against a five-token capacity:
+
+```sh
+go run ./cmd/prefill-lab -trace examples/kv-capacity.jsonl -replicas 1 -batch 2 -prefill-budget 8 -prefill-rate 1000000 -step-overhead-us 1 -decode-step-us 5 -cache-blocks 0 -policies round-robin -active-kv-tokens 0 -format json
+go run ./cmd/prefill-lab -trace examples/kv-capacity.jsonl -replicas 1 -batch 2 -prefill-budget 8 -prefill-rate 1000000 -step-overhead-us 1 -decode-step-us 5 -cache-blocks 0 -policies round-robin -active-kv-tokens 5 -format json
+```
+
+The regression test asserts that unlimited capacity admits both requests,
+peaking at 10 reserved tokens and 15 µs p95 end-to-end latency. A capacity of
+five admits one at a time, peaking at five tokens, with an 11 µs p95 queue and
+22 µs p95 end-to-end latency. These are virtual-clock model expectations, not
+hardware benchmark measurements.
+
 ## Trace input
 
 Supply arrival-ordered JSON Lines using microseconds relative to the start of the trace. Records with the same timestamp retain their input order.
@@ -108,7 +160,7 @@ flowchart LR
 
 ## Model scope
 
-The simulator represents a homogeneous fleet with an idealized view of cache and queue state. It uses a linear prefill cost, a fixed batched decode cost, and separate capacity limits for active sessions and reusable cache blocks. Split serving assumes one shared link, full-prompt KV transfers, and no backpressure from the decode pool to prefill. The model omits tokenizer time, telemetry lag, active KV memory pressure, and hardware-specific throughput variation. Use calibrated timings and recorded traces to approximate a target deployment.
+The simulator represents a homogeneous fleet with an idealized view of cache and queue state. It uses a linear prefill cost, a fixed batched decode cost, and separate capacity limits for active sessions and reusable cache blocks. Split serving assumes one shared link, full-prompt KV transfers, and no backpressure from the decode pool to prefill. The model optionally caps conservative active KV reservations, but omits shared-block accounting, allocator fragmentation, paging/swapping, tokenizer time, telemetry lag and hardware-specific throughput variation. Use calibrated timings and recorded traces to approximate a target deployment.
 
 ## Verify
 

@@ -18,6 +18,7 @@ type Config struct {
 	PrefillReplicas  int   `json:"prefill_replicas,omitempty"`
 	BatchSize        int   `json:"batch_size"`
 	CacheBlocks      int   `json:"cache_blocks_per_replica"`
+	ActiveKVTokens   int64 `json:"active_kv_tokens_per_replica"`
 	BlockTokens      int   `json:"block_tokens"`
 	PrefillBudget    int   `json:"prefill_tokens_per_step"`
 	PrefillPerSecond int64 `json:"prefill_tokens_per_second"`
@@ -49,6 +50,7 @@ func (c Config) Validate() error {
 		{"replicas", int64(c.Replicas), 256, 1},
 		{"batch size", int64(c.BatchSize), 1024, 1},
 		{"cache blocks per replica", int64(c.CacheBlocks), 1_048_576, 0},
+		{"active KV token capacity per replica", c.ActiveKVTokens, 1 << 40, 0},
 		{"block tokens", int64(c.BlockTokens), 4096, 1},
 		{"prefill budget", int64(c.PrefillBudget), 1_048_576, 1},
 		{"prefill tokens per second", c.PrefillPerSecond, 1_000_000_000, 1},

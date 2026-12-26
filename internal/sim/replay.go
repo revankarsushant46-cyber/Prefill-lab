@@ -37,6 +37,7 @@ type replica struct {
 	active      []session
 	prefillDebt int64
 	outputDebt  int64
+	kvReserved  int64
 	finish      int64
 	busy, ready bool
 }
@@ -94,6 +95,11 @@ func Replay(ctx context.Context, config Config, requests []Request, policy Polic
 		if r.Prompt < 1 || r.Prompt > MaxPromptTokens || r.Output < 1 || r.Output > MaxOutputTokens ||
 			len(r.Blocks) > r.Prompt/config.BlockTokens {
 			return Result{}, fmt.Errorf("request %d has invalid prompt, output, or prefix lengths", i+1)
+		}
+		// Every request must fit an empty decode or colocated worker. Validate
+		// before replay so a too-large queue head cannot deadlock the fleet.
+		if config.ActiveKVTokens > 0 && int64(r.Prompt)+int64(r.Output) > config.ActiveKVTokens {
+			return Result{}, fmt.Errorf("request %d requires %d active KV tokens but capacity is %d", i+1, int64(r.Prompt)+int64(r.Output), config.ActiveKVTokens)
 		}
 		previous = r.At
 	}
@@ -160,7 +166,14 @@ func Replay(ctx context.Context, config Config, requests []Request, policy Polic
 		f.ready = f.ready[:0]
 	}
 	for i := range f.workers {
-		f.metrics.result.Evictions += f.workers[i].cache.evictions
+		w := &f.workers[i]
+		if len(w.active) != 0 || len(w.queue) != 0 || w.kvReserved != 0 {
+			return Result{}, fmt.Errorf("internal error: replica %d did not drain", i)
+		}
+		f.metrics.result.Evictions += w.cache.evictions
+	}
+	if len(f.metrics.e2e) != len(requests) {
+		return Result{}, fmt.Errorf("internal error: replay completed %d of %d requests", len(f.metrics.e2e), len(requests))
 	}
 	return f.metrics.summarize(now-requests[0].At, config.Replicas), nil
 }
@@ -221,10 +234,37 @@ func (f *fleet) reuse(r Request, blocks int) int {
 	return min(r.Prompt-1, blocks*f.config.BlockTokens)
 }
 
+// A conservative reservation covers the complete active request. Prefix reuse
+// changes compute time, not this reservation. Prefill-only workers hand off
+// the prompt KV state, so they leave output capacity to the decode fleet.
+func (w *replica) reservation(r Request) int64 {
+	if w.stage == prefillOnly {
+		return int64(r.Prompt)
+	}
+	return int64(r.Prompt) + int64(r.Output)
+}
+
+func (f *fleet) reserve(w *replica, r Request) {
+	w.kvReserved += w.reservation(r)
+	m := &f.metrics.result.ActiveKV
+	m.PeakTokensPerReplica = max(m.PeakTokensPerReplica, w.kvReserved)
+	if w.stage == prefillOnly {
+		m.PeakPrefillTokens = max(m.PeakPrefillTokens, w.kvReserved)
+	} else if w.stage == decodeOnly {
+		m.PeakDecodeTokens = max(m.PeakDecodeTokens, w.kvReserved)
+	}
+}
+
 func (f *fleet) startStep(w *replica, now int64) error {
 	w.ready = false
+	memoryBlocked := false
 	for len(w.active) < f.config.BatchSize && len(w.queue) > 0 {
 		q := w.queue[0]
+		if f.config.ActiveKVTokens > 0 && w.kvReserved+w.reservation(q.Request) > f.config.ActiveKVTokens {
+			memoryBlocked = true
+			break // preserve FIFO; no bypassing the head request
+		}
+		f.reserve(w, q.Request)
 		w.queue[0] = queuedRequest{}
 		w.queue = w.queue[1:]
 		wait := now - q.enteredAt
@@ -248,6 +288,9 @@ func (f *fleet) startStep(w *replica, now int64) error {
 		}
 	}
 	if len(w.active) == 0 {
+		if memoryBlocked {
+			return fmt.Errorf("internal error: active KV capacity cannot admit queue head on empty replica")
+		}
 		return nil
 	}
 	prefill, decoding := 0, false
@@ -263,6 +306,10 @@ func (f *fleet) startStep(w *replica, now int64) error {
 	}
 	if now > math.MaxInt64-duration {
 		return fmt.Errorf("simulation clock overflow")
+	}
+	if memoryBlocked {
+		f.metrics.result.ActiveKV.BlockedAdmissionSteps++
+		f.metrics.result.ActiveKV.BlockedReplicaUS += float64(duration)
 	}
 	w.finish = now + duration
 	w.busy = true
@@ -288,6 +335,7 @@ func (f *fleet) finishStep(w *replica, now int64) error {
 			if s.prefill == 0 {
 				w.cache.store(s.request.Blocks)
 				if w.stage == prefillOnly {
+					w.kvReserved -= w.reservation(s.request.Request)
 					if err := f.transfer(s.request, now); err != nil {
 						return err
 					}
@@ -306,6 +354,7 @@ func (f *fleet) finishStep(w *replica, now int64) error {
 			kept = append(kept, s)
 			continue
 		}
+		w.kvReserved -= w.reservation(s.request.Request)
 		e2e := now - s.request.At
 		f.metrics.e2e = append(f.metrics.e2e, e2e)
 		if s.ttft <= f.config.TTFTTargetUS && e2e <= f.config.E2ETargetUS {
