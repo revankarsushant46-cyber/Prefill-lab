@@ -231,7 +231,7 @@ The bound counts request replays, not all simulated compute iterations;
 use small traces for rapid iteration. Work is grouped by configuration
 and each group uses the existing parallel policy/split worker pool.
 If any replay fails or the run is cancelled, no partial frontier is emitted.
-The ordinary (non-sweep) CLI and its JSON schema are unchanged.
+The ordinary (non-sweep) CLI retains its existing output without explicit fingerprint options.
 
 A candidate is marked Pareto-optimal if no other candidate is no worse
 on every objective and strictly better on at least one:
@@ -260,6 +260,31 @@ bytes or the identity of its author. It deliberately excludes file paths,
 tenant strings, and textual serialization. This is not a privacy guarantee
 for a shared digest; keep confidential workload fingerprints private.
 The seeded generator's options are also included for synthetic runs.
+
+### Pin a replay input across separate experiments
+
+Ordinary policy comparisons can opt into the same normalized digest with
+`-fingerprint` (table and JSON); without this option their existing output
+format is unchanged. Save the digest from a successful run and pass it to
+any ordinary comparison or sweep with `-expect-replay-sha256 SHA256`. The
+CLI validates the 64 hexadecimal characters before loading a trace, hashes
+the compiled input once, and rejects a mismatch before simulating any
+candidate or writing a report. Supplying an expected digest automatically
+includes the digest in the report.
+
+For example, obtain a baseline digest and use it to guard a later sweep
+(replace `SHA256_FROM_BASELINE` with the reported value):
+
+```sh
+go run ./cmd/prefill-lab -trace examples/kv-capacity.jsonl -policies balanced -fingerprint
+go run ./cmd/prefill-lab -trace examples/kv-capacity.jsonl -policies balanced -sweep-batches 1,2 -expect-replay-sha256 SHA256_FROM_BASELINE -format json
+```
+
+The fingerprint pins the normalized workload and block size, not the routing
+policy, model timings, simulator version or original file bytes. Keep the
+reported configurations and exact source revision alongside the digest for
+reproducible experiments. Input identity does not establish hardware
+performance or provenance of the source trace.
 
 For an exact regression case, compare batch sizes one and two using
 `examples/kv-capacity.jsonl` with no active-KV capacity limit:

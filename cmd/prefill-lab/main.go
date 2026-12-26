@@ -29,6 +29,8 @@ type report struct {
 	Splits        []int               `json:"prefill_replica_counts"`
 	Parallel      int                 `json:"parallel_policies"`
 	ReplaySeconds float64             `json:"replay_wall_seconds"`
+	TraceSHA256   string              `json:"replay_input_sha256,omitempty"`
+	HashScope     string              `json:"replay_input_hash_scope,omitempty"`
 	Results       []sim.Result        `json:"results"`
 }
 
@@ -76,12 +78,27 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	names := flags.String("policies", "round-robin,least-work,cache-first,balanced", "comma-separated routing policies")
 	parallel := flags.Int("parallel", min(4, runtime.GOMAXPROCS(0)), "maximum concurrent replays")
 	format := flags.String("format", "table", "output format (table or json)")
+	fingerprint := flags.Bool("fingerprint", false, "include normalized replay-input SHA-256 (always included in sweeps)")
+	expectFingerprint := flags.String("expect-replay-sha256", "", "require a matching normalized replay-input SHA-256 before replay")
 	sweep := registerSweepFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected positional argument %q", flags.Arg(0))
+	}
+	var requireFingerprint bool
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "expect-replay-sha256" {
+			requireFingerprint = true
+		}
+	})
+	if requireFingerprint {
+		expected, err := normalizeExpectedFingerprint(*expectFingerprint)
+		if err != nil {
+			return err
+		}
+		*expectFingerprint = expected
 	}
 	if err := config.Validate(); err != nil {
 		return err
@@ -137,6 +154,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	if err != nil {
 		return err
+	}
+	if grid != nil || *fingerprint || requireFingerprint {
+		output.TraceSHA256, err = replayFingerprint(ctx, config.BlockTokens, requests)
+		if err != nil {
+			return err
+		}
+		output.HashScope = replayHashScope
+		if requireFingerprint && output.TraceSHA256 != *expectFingerprint {
+			return fmt.Errorf("replay input SHA-256 mismatch: expected %s, got %s; no replay performed", *expectFingerprint, output.TraceSHA256)
+		}
 	}
 	if grid != nil {
 		sweepOutput, err := runSweep(ctx, *grid, output, requests, policies, splits)
@@ -266,6 +293,11 @@ func printTable(out io.Writer, r report) error {
 	if _, err := fmt.Fprintf(out, "%d requests across %d replicas (%s), replayed in %.2fs\n\n",
 		r.Results[0].Requests, r.Config.Replicas, r.Source, r.ReplaySeconds); err != nil {
 		return err
+	}
+	if r.TraceSHA256 != "" {
+		if _, err := fmt.Fprintf(out, "Replay input SHA-256: %s\n\n", r.TraceSHA256); err != nil {
+			return err
+		}
 	}
 	w := tabwriter.NewWriter(out, 0, 4, 3, ' ', 0)
 	fmt.Fprintln(w, "FLEET\tPOLICY\tREUSE %\tP95 QUEUE\tP95 TTFT\tP99 TTFT\tP95 E2E\tSLO %\tGOODPUT/s")
