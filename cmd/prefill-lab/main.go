@@ -129,7 +129,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("-trace cannot be combined with -%s", conflictingFlag)
 		}
 		output.Source = "trace"
-		requests, err = readFile(ctx, *trace, config.BlockTokens)
+		var limits workload.TraceLimits
+		if grid != nil {
+			limits = grid.traceLimits()
+		}
+		requests, err = readFile(ctx, *trace, config.BlockTokens, limits)
 	}
 	if err != nil {
 		return err
@@ -194,13 +198,13 @@ func parsePolicies(input string) ([]sim.Policy, error) {
 	return policies, nil
 }
 
-func readFile(ctx context.Context, path string, blockTokens int) ([]sim.Request, error) {
+func readFile(ctx context.Context, path string, blockTokens int, limits workload.TraceLimits) ([]sim.Request, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	return workload.Read(ctx, file, blockTokens)
+	return workload.ReadLimited(ctx, file, blockTokens, limits)
 }
 
 func compare(ctx context.Context, config sim.Config, requests []sim.Request, policies []sim.Policy, splits []int, parallel int) ([]sim.Result, error) {

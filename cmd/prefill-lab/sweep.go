@@ -23,6 +23,8 @@ const (
 	maxSweepScenarios      = 64
 	maxSweepRequestReplays = 2_000_000
 	maxSweepParallel       = 8
+	maxSweepTraceBytes     = 128 * 1024 * 1024
+	maxSweepPrefixEntries  = 8_000_000
 )
 
 type sweepFlags struct {
@@ -111,6 +113,15 @@ func (s sweepFlags) grid(flags *flag.FlagSet, base sim.Config, policies []sim.Po
 		}
 	}
 	return grid, nil
+}
+
+// Limit trace loading itself, not just replay after an unbounded parse.
+func (g sweepGrid) traceLimits() workload.TraceLimits {
+	return workload.TraceLimits{
+		Requests:     maxSweepRequestReplays / g.count,
+		PrefixBlocks: maxSweepPrefixEntries,
+		Bytes:        maxSweepTraceBytes,
+	}
 }
 
 func (g sweepGrid) validateWorkload(requests int) error {
