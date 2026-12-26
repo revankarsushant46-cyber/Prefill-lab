@@ -275,7 +275,7 @@ frontier. These are simulated timing expectations, not GPU benchmarks.
 
 ## Trace input
 
-Supply arrival-ordered JSON Lines using microseconds relative to the start of the trace. Records with the same timestamp retain their input order.
+Supply arrival-ordered JSON Lines using microseconds relative to the start of the trace. The `-trace` pathname must resolve to a regular file, not a directory, named pipe or other special file. In sweep mode a regular file already larger than the encoded-byte limit is rejected before parsing; the incremental parser still enforces the limit while reading. Records with the same timestamp retain their input order.
 
 ```json
 {"arrival_us":22000,"tenant":"docs","prefix_blocks":[11,12,13],"prompt_tokens":224,"output_tokens":30}

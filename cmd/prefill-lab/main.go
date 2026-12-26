@@ -199,11 +199,36 @@ func parsePolicies(input string) ([]sim.Policy, error) {
 }
 
 func readFile(ctx context.Context, path string, blockTokens int, limits workload.TraceLimits) ([]sim.Request, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// A trace pathname denotes a regular file. Inspect it before opening:
+	// opening a named pipe without a writer can block before any scanner
+	// byte limits or context checks have a chance to run.
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("trace must be a regular file: %q", path)
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
+	// Check the opened object as well, rather than trusting pre-open metadata.
+	info, err = file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("trace must be a regular file: %q", path)
+	}
+	if limits.Bytes > 0 && info.Size() > limits.Bytes {
+		return nil, fmt.Errorf("trace exceeds the %d encoded-byte limit", limits.Bytes)
+	}
+	// Keep the incremental parser limits: files can grow after inspection.
 	return workload.ReadLimited(ctx, file, blockTokens, limits)
 }
 
