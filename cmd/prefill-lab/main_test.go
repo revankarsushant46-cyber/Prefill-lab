@@ -78,6 +78,7 @@ func TestInvalidCLIOptionsProduceErrorsWithoutReports(t *testing.T) {
 		{"invalid output", []string{"-format", "xml"}, "format must be"},
 		{"invalid parallel", []string{"-parallel", "0"}, "parallel must be"},
 		{"invalid active KV capacity", []string{"-active-kv-tokens", "-1"}, "active KV token capacity"},
+		{"invalid TPOT target", []string{"-tpot-slo-us", "-1"}, "TPOT target"},
 		{"trace conflict", []string{"-trace", "unused.jsonl", "-seed", "2"}, "cannot be combined"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -121,5 +122,32 @@ func TestActiveKVReportFromCLI(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "Active KV reservations") || !strings.Contains(stdout.String(), "MEMORY-BLOCKED STEPS") {
 		t.Fatalf("missing active KV table: %s", stdout.String())
+	}
+}
+
+func TestTokenSpacingReportFromCLI(t *testing.T) {
+	path := filepath.Join("..", "..", "examples", "token-spacing.jsonl")
+	args := []string{"-trace", path, "-replicas", "1", "-batch", "2", "-prefill-budget", "4",
+		"-prefill-rate", "1000000", "-step-overhead-us", "1", "-decode-step-us", "5",
+		"-policies", "round-robin", "-tpot-slo-us", "7"}
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), append(args, "-format", "json"), &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	var result report
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Config.TPOTTargetUS != 7 || len(result.Results) != 1 || result.Results[0].SLOMet != 1 ||
+		result.Results[0].TokenSpacing == nil || result.Results[0].TokenSpacing.TPOT.P95 != 8 ||
+		result.Results[0].TokenSpacing.WorstGap.P95 != 10 {
+		t.Fatalf("incorrect streaming report: %+v", result)
+	}
+	stdout.Reset()
+	if err := run(context.Background(), append(args, "-format", "table"), &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "P95 TPOT") || !strings.Contains(stdout.String(), "P95 WORST TOKEN GAP") {
+		t.Fatalf("missing output pacing table: %s", stdout.String())
 	}
 }

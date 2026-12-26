@@ -23,7 +23,7 @@ go run ./cmd/prefill-lab -trace examples/traffic.jsonl -format json
 go run ./cmd/prefill-lab -h
 ```
 
-The table reports prompt token reuse, queue latency, time to first token (TTFT), end-to-end latency, and SLO goodput. A request meets the SLO if it finishes within both thresholds. The defaults are 250 ms for TTFT and 3 seconds for end-to-end latency. Goodput divides the number that meet both thresholds by the simulated time from first arrival to last completion. JSON includes the configuration, p50/p95/p99 latencies, eviction counts, and replica utilization.
+The table reports prompt token reuse, queue latency, time to first token (TTFT), end-to-end latency, and SLO goodput. A request meets the SLO if it finishes within both thresholds and, when enabled, meets the TPOT target for multi-token outputs. The defaults are 250 ms for TTFT and 3 seconds for end-to-end latency. Goodput divides the number that meet both thresholds by the simulated time from first arrival to last completion. JSON includes the configuration, p50/p95/p99 latencies, eviction counts, and replica utilization.
 
 | Policy | Endpoint selection |
 | --- | --- |
@@ -38,7 +38,7 @@ The table reports prompt token reuse, queue latency, time to first token (TTFT),
 go run ./cmd/prefill-lab -requests 1000000 -rate 160 -profile burst -seed 42 -parallel 4
 ```
 
-Each policy replayed the same synthetic burst trace across eight replicas with 4,096 reusable blocks per replica. The four replays processed 77,775,073 simulated replica iterations in 46.43 seconds of wall time on an AMD Ryzen 5 5625U using Go 1.27.0 on Windows.
+This historical replay predates the active KV and token-pacing metrics; rerun the command for the newer implementation. Each policy replayed the same synthetic burst trace across eight replicas with 4,096 reusable blocks per replica. The four replays processed 77,775,073 simulated replica iterations in 46.43 seconds of wall time on an AMD Ryzen 5 5625U using Go 1.27.0 on Windows.
 
 | Policy | Prompt reuse | p95 TTFT | p99 TTFT | p95 end to end | SLO met | SLO goodput |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -121,6 +121,49 @@ five admits one at a time, peaking at five tokens, with an 11 µs p95 queue and
 22 µs p95 end-to-end latency. These are virtual-clock model expectations, not
 hardware benchmark measurements.
 
+## Measure streaming latency, not just completion
+
+Two policies can have similar time to first token (TTFT) and end-to-end
+latency but give very different streaming experiences. A long mixed
+prefill/decode iteration can delay the next token while other intervals remain
+short.
+
+Prefill Lab reports both **time per output token (TPOT)** and a worst
+inter-token gap per request. For an output of N tokens with N ≥ 2:
+
+- TPOT = ceil((end-to-end latency − TTFT) / (N − 1)), in microseconds.
+- Worst gap = maximum delay between consecutive output-token completion times.
+
+JSON includes p50/p95/p99 of these **per-request** values in
+`token_spacing`, with the number of requests containing intervals. The table
+shows p95 TPOT and p95 worst gap. They exclude the time before the first token;
+single-token outputs have no interval and do not enter these percentiles. An
+all-single-token trace reports N/A rather than made-up zero latency.
+
+Use `-tpot-slo-us` for an optional third SLO criterion. Zero (default) disables
+it and preserves the original TTFT/E2E goodput definition. A positive value
+requires multi-token requests to meet the average interval threshold in
+addition to their existing SLOs. Single-token requests continue to use the
+TTFT/E2E criteria. This threshold does not change routing or scheduling.
+
+### Reproduce a mixed-batch stall
+
+```sh
+go run ./cmd/prefill-lab -trace examples/token-spacing.jsonl -replicas 1 -batch 2 -prefill-budget 4 -prefill-rate 1000000 -step-overhead-us 1 -decode-step-us 5 -policies round-robin -tpot-slo-us 7 -format json
+```
+
+This analytic fixture has a three-token output followed by a one-token
+output that arrives during decode. The first request
+completes tokens at 11, 21 and 27 µs in the model; regression tests assert
+TPOT 8 µs and worst gap 10 µs.
+The second request has no token interval. A 7 µs TPOT target reduces
+SLO-compliant requests from two to one, with the same simulated timings.
+These values describe the virtual clock, not measured GPU performance.
+
+The simulator stores only the previous token timestamp and largest gap for
+each active session. Exact pacing percentiles require two arrays sized to
+requests with intervals, not arrays of every token timestamp.
+
 ## Trace input
 
 Supply arrival-ordered JSON Lines using microseconds relative to the start of the trace. Records with the same timestamp retain their input order.
@@ -156,7 +199,7 @@ flowchart LR
 - Iteration time is fixed overhead plus prefill token time, with a decode-step cost when a batch emits output. A replica publishes reusable prefix blocks when prefill finishes. The router reads cache state without touching LRU order. Admission refreshes matching blocks and charges at least one prefill token.
 - The work estimate converts queued and active prefill tokens to time, then adds outstanding output tokens times the decode-step cost divided by batch capacity. Queued prefills carry their full prompt cost until admission. Policies use replica order for exact score ties.
 - In split mode the router selects a prefill replica. Its slot is released when prefill finishes. The full prompt KV payload then enters a shared FIFO link, including any blocks reused at prefill. The link serializes payloads at the configured bandwidth. Propagation latency can overlap transmission of the next payload. After delivery, the decode pool sends the request to the replica with the fewest remaining output tokens.
-- Independent configurations and policies run in parallel over one immutable trace. Cache-aware selection checks each eligible replica and stops each prefix lookup at the first miss. The completion heap holds at most one compute event per replica. Exact percentiles use three request-sized latency arrays per replay and four more for split stages.
+- Independent configurations and policies run in parallel over one immutable trace. Cache-aware selection checks each eligible replica and stops each prefix lookup at the first miss. The completion heap holds at most one compute event per replica. Exact percentiles use three request-sized latency arrays per replay, up to two more for requests with output intervals, and four more for split stages.
 
 ## Model scope
 

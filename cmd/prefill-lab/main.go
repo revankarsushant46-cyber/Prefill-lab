@@ -68,6 +68,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags.Int64Var(&config.DecodeStepUS, "decode-step-us", config.DecodeStepUS, "time to decode one token per active decoding request in a batch")
 	flags.Int64Var(&config.TTFTTargetUS, "ttft-slo-us", config.TTFTTargetUS, "time-to-first-token target in microseconds")
 	flags.Int64Var(&config.E2ETargetUS, "e2e-slo-us", config.E2ETargetUS, "end-to-end target in microseconds")
+	flags.Int64Var(&config.TPOTTargetUS, "tpot-slo-us", config.TPOTTargetUS, "maximum average time per output-token interval (0 disables)")
 	flags.Int64Var(&config.KVBytesPerToken, "kv-bytes-per-token", config.KVBytesPerToken, "KV bytes transferred per prompt token in a split fleet")
 	flags.Int64Var(&config.FabricMiBPerSec, "fabric-mib-per-sec", config.FabricMiBPerSec, "shared KV transfer bandwidth in MiB/s")
 	flags.Int64Var(&config.FabricLatencyUS, "fabric-latency-us", config.FabricLatencyUS, "fixed KV transfer latency in microseconds")
@@ -223,6 +224,23 @@ func printTable(out io.Writer, r report) error {
 			fleetLabel(result.Split), result.Policy, result.CacheHitPercent, float64(result.Queue.P95)/1000,
 			float64(result.TTFT.P95)/1000, float64(result.TTFT.P99)/1000,
 			float64(result.EndToEnd.P95)/1000, result.SLOPercent, result.Goodput)
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	tpotSLO := "disabled"
+	if r.Config.TPOTTargetUS > 0 {
+		tpotSLO = fmt.Sprintf("%.3fms", float64(r.Config.TPOTTargetUS)/1000)
+	}
+	fmt.Fprintf(w, "\nOutput pacing (excludes first token; TPOT SLO %s)\n", tpotSLO)
+	fmt.Fprintln(w, "FLEET\tPOLICY\tREQUESTS WITH INTERVALS\tP95 TPOT\tP95 WORST TOKEN GAP")
+	for _, result := range r.Results {
+		if s := result.TokenSpacing; s != nil {
+			fmt.Fprintf(w, "%s\t%s\t%d\t%.3fms\t%.3fms\n", fleetLabel(result.Split), result.Policy, s.Requests,
+				float64(s.TPOT.P95)/1000, float64(s.WorstGap.P95)/1000)
+		} else {
+			fmt.Fprintf(w, "%s\t%s\t0\tN/A\tN/A\n", fleetLabel(result.Split), result.Policy)
+		}
 	}
 	if err := w.Flush(); err != nil {
 		return err

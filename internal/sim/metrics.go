@@ -9,25 +9,34 @@ type Percentiles struct {
 }
 
 type Result struct {
-	Policy            Policy       `json:"policy"`
-	Requests          int          `json:"requests"`
-	TTFT              Percentiles  `json:"ttft"`
-	EndToEnd          Percentiles  `json:"end_to_end"`
-	Queue             Percentiles  `json:"queue"`
-	PromptTokens      int64        `json:"prompt_tokens"`
-	ReusedTokens      int64        `json:"reused_prompt_tokens"`
-	OutputTokens      int64        `json:"output_tokens"`
-	CacheHitPercent   float64      `json:"prompt_tokens_reused_pct"`
-	Evictions         int64        `json:"cache_evictions"`
-	SLOMet            int          `json:"slo_met"`
-	SLOPercent        float64      `json:"slo_met_pct"`
-	Goodput           float64      `json:"slo_requests_per_second"`
-	SimulatedUS       int64        `json:"simulated_us"`
-	ReplicaBusyPct    float64      `json:"replica_busy_pct"`
-	Iterations        int64        `json:"iterations"`
-	RouteCacheLookups int64        `json:"routing_cache_lookups"`
-	ActiveKV          ActiveKVResult `json:"active_kv"`
-	Split             *SplitResult `json:"split,omitempty"`
+	Policy             Policy              `json:"policy"`
+	Requests           int                 `json:"requests"`
+	TTFT               Percentiles         `json:"ttft"`
+	EndToEnd           Percentiles         `json:"end_to_end"`
+	Queue              Percentiles         `json:"queue"`
+	PromptTokens       int64               `json:"prompt_tokens"`
+	ReusedTokens       int64               `json:"reused_prompt_tokens"`
+	OutputTokens       int64               `json:"output_tokens"`
+	CacheHitPercent    float64             `json:"prompt_tokens_reused_pct"`
+	Evictions          int64               `json:"cache_evictions"`
+	SLOMet             int                 `json:"slo_met"`
+	SLOPercent         float64             `json:"slo_met_pct"`
+	Goodput            float64             `json:"slo_requests_per_second"`
+	SimulatedUS        int64               `json:"simulated_us"`
+	ReplicaBusyPct     float64             `json:"replica_busy_pct"`
+	Iterations         int64               `json:"iterations"`
+	RouteCacheLookups  int64               `json:"routing_cache_lookups"`
+	ActiveKV           ActiveKVResult      `json:"active_kv"`
+	TokenSpacing       *TokenSpacingResult `json:"token_spacing,omitempty"`
+	Split              *SplitResult        `json:"split,omitempty"`
+}
+
+// TokenSpacingResult summarizes per-request generation pacing. One-token
+// outputs do not have an inter-token interval and are excluded.
+type TokenSpacingResult struct {
+	Requests   int         `json:"requests_with_intervals"`
+	TPOT       Percentiles `json:"tpot"`
+	WorstGap   Percentiles `json:"worst_inter_token_gap"`
 }
 
 // ActiveKVResult exposes reservations rather than actual GPU memory usage.
@@ -63,16 +72,19 @@ type splitMeasurements struct {
 type measurements struct {
 	result           Result
 	ttft, e2e, queue []int64
+	tpot, worstGap   []int64
 	replicaBusyUS    float64
 	split            *splitMeasurements
 }
 
-func newMeasurements(policy Policy, count int, config Config) measurements {
+func newMeasurements(policy Policy, count, spacingCount int, config Config) measurements {
 	m := measurements{
-		result: Result{Policy: policy, ActiveKV: ActiveKVResult{CapacityTokensPerReplica: config.ActiveKVTokens}},
-		ttft:   make([]int64, 0, count),
-		e2e:    make([]int64, 0, count),
-		queue:  make([]int64, 0, count),
+		result:   Result{Policy: policy, ActiveKV: ActiveKVResult{CapacityTokensPerReplica: config.ActiveKVTokens}},
+		ttft:     make([]int64, 0, count),
+		e2e:      make([]int64, 0, count),
+		queue:    make([]int64, 0, count),
+		tpot:     make([]int64, 0, spacingCount),
+		worstGap: make([]int64, 0, spacingCount),
 	}
 	if config.PrefillReplicas > 0 {
 		m.split = &splitMeasurements{
@@ -93,6 +105,13 @@ func (m *measurements) summarize(elapsed int64, replicas int) Result {
 	r := m.result
 	r.Requests = len(m.e2e)
 	r.TTFT, r.EndToEnd, r.Queue = percentiles(m.ttft), percentiles(m.e2e), percentiles(m.queue)
+	if len(m.tpot) > 0 {
+		r.TokenSpacing = &TokenSpacingResult{
+			Requests: len(m.tpot),
+			TPOT:     percentiles(m.tpot),
+			WorstGap: percentiles(m.worstGap),
+		}
+	}
 	r.CacheHitPercent = 100 * float64(r.ReusedTokens) / float64(r.PromptTokens)
 	r.SLOPercent = 100 * float64(r.SLOMet) / float64(r.Requests)
 	r.SimulatedUS = elapsed
