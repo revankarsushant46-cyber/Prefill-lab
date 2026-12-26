@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"reflect"
 	"testing"
 )
@@ -31,5 +34,60 @@ func TestPolicyResultsStayOrderedAndDeterministic(t *testing.T) {
 		parallel.Results[2].Split == nil || parallel.Results[2].Split.DecodeReplicas != 2 ||
 		!reflect.DeepEqual(serial.Results, parallel.Results) {
 		t.Fatalf("expected identical results in the requested policy order: %+v", parallel.Results)
+	}
+}
+
+func TestTraceInputAndReportInvariants(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	path := filepath.Join("..", "..", "examples", "traffic.jsonl")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestCount := len(strings.Split(strings.TrimSpace(string(data)), "\n"))
+	args := []string{"-trace", path, "-format", "json", "-policies", "balanced,round-robin", "-replicas", "3", "-splits", "0,1", "-parallel", "1"}
+	if err := run(context.Background(), args, &stdout, &stderr); err != nil {
+		t.Fatalf("run: %v; stderr: %s", err, stderr.String())
+	}
+	var result report
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Source != "trace" || result.SchemaVersion != 1 || len(result.Results) != 4 {
+		t.Fatalf("unexpected report metadata: %+v", result)
+	}
+	for _, r := range result.Results {
+		if r.Requests != requestCount || r.ReusedTokens < 0 || r.ReusedTokens > r.PromptTokens || r.SLOMet < 0 || r.SLOMet > r.Requests {
+			t.Fatalf("inconsistent counts: %+v", r)
+		}
+		if r.TTFT.P50 > r.TTFT.P95 || r.TTFT.P95 > r.TTFT.P99 || r.EndToEnd.P50 > r.EndToEnd.P95 || r.EndToEnd.P95 > r.EndToEnd.P99 || r.TTFT.P95 > r.EndToEnd.P95 {
+			t.Fatalf("inconsistent percentiles: %+v", r)
+		}
+	}
+}
+
+func TestInvalidCLIOptionsProduceErrorsWithoutReports(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"unknown policy", []string{"-policies", "not-a-policy"}, "unknown policy"},
+		{"duplicate policy", []string{"-policies", "balanced,balanced"}, "specified twice"},
+		{"duplicate split", []string{"-splits", "0,0"}, "specified twice"},
+		{"invalid output", []string{"-format", "xml"}, "format must be"},
+		{"invalid parallel", []string{"-parallel", "0"}, "parallel must be"},
+		{"trace conflict", []string{"-trace", "unused.jsonl", "-seed", "2"}, "cannot be combined"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			err := run(context.Background(), tc.args, &stdout, &stderr)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want error containing %q", err, tc.want)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("invalid command emitted report: %s", stdout.String())
+			}
+		})
 	}
 }
