@@ -151,3 +151,30 @@ func TestTokenSpacingReportFromCLI(t *testing.T) {
 		t.Fatalf("missing output pacing table: %s", stdout.String())
 	}
 }
+
+func TestKVBackfillCLI(t *testing.T) {
+	path := filepath.Join("..", "..", "examples", "kv-backfill.jsonl")
+	args := []string{"-trace", path, "-replicas", "1", "-batch", "4", "-prefill-budget", "8",
+		"-prefill-rate", "1000000", "-step-overhead-us", "1", "-decode-step-us", "5", "-cache-blocks", "0",
+		"-active-kv-tokens", "8", "-kv-bypass-limit", "1", "-policies", "round-robin"}
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), append(args, "-format", "json"), &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	var result report
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Config.KVBypassLimit != 1 || len(result.Results) != 1 ||
+		result.Results[0].ActiveKV.BackfilledAdmissions != 1 ||
+		result.Results[0].ActiveKV.MaxStageOvertakes != 1 || result.Results[0].SimulatedUS != 36 {
+		t.Fatalf("invalid JSON backfill results: %+v", result)
+	}
+	stdout.Reset()
+	if err := run(context.Background(), append(args, "-format", "table"), &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "BACKFILLED") || !strings.Contains(stdout.String(), "MAX OVERTAKES") {
+		t.Fatalf("table missing fairness metrics: %s", stdout.String())
+	}
+}

@@ -21,6 +21,7 @@ type queuedRequest struct {
 	Request
 	enteredAt int64
 	queuedUS  int64
+	overtakes int
 }
 
 type session struct {
@@ -264,18 +265,59 @@ func (f *fleet) reserve(w *replica, r Request) {
 	}
 }
 
+// Bound the scan and shifts regardless of queue depth. Every skipped
+// request spends one credit, so an exhausted request becomes a barrier
+// against any later request, not just while it occupies the queue head.
+const maxBackfillLookahead = 32
+
+func (f *fleet) takeAdmissible(w *replica) (queuedRequest, bool) {
+	limit := f.config.ActiveKVTokens
+	fits := func(q queuedRequest) bool {
+		return limit == 0 || w.reservation(q.Request) <= limit-w.kvReserved
+	}
+	index := 0
+	if !fits(w.queue[0]) {
+		index = -1
+		for i := 1; i <= maxBackfillLookahead && i < len(w.queue); i++ {
+			if w.queue[i-1].overtakes >= f.config.KVBypassLimit {
+				break
+			}
+			if fits(w.queue[i]) {
+				index = i
+				break
+			}
+		}
+	}
+	if index < 0 {
+		return queuedRequest{}, false
+	}
+	q := w.queue[index]
+	if index > 0 {
+		m := &f.metrics.result.ActiveKV
+		m.BackfilledAdmissions++
+		for i := 0; i < index; i++ {
+			w.queue[i].overtakes++
+			m.MaxStageOvertakes = max(m.MaxStageOvertakes, w.queue[i].overtakes)
+		}
+		// Remove the selected item without shifting the unbounded tail.
+		// The skipped prefix keeps its original order.
+		copy(w.queue[1:index+1], w.queue[:index])
+	}
+	w.queue[0] = queuedRequest{}
+	w.queue = w.queue[1:]
+	return q, true
+}
+
 func (f *fleet) startStep(w *replica, now int64) error {
 	w.ready = false
 	memoryBlocked := false
 	for len(w.active) < f.config.BatchSize && len(w.queue) > 0 {
-		q := w.queue[0]
-		if f.config.ActiveKVTokens > 0 && w.kvReserved+w.reservation(q.Request) > f.config.ActiveKVTokens {
+		q, ok := f.takeAdmissible(w)
+		if !ok {
 			memoryBlocked = true
-			break // preserve FIFO; no bypassing the head request
+			break
 		}
 		f.reserve(w, q.Request)
-		w.queue[0] = queuedRequest{}
-		w.queue = w.queue[1:]
 		wait := now - q.enteredAt
 		q.queuedUS += wait
 		if w.stage == decodeOnly {

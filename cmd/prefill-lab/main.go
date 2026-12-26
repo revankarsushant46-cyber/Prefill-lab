@@ -60,6 +60,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	splitList := flags.String("splits", "0", "comma-separated prefill replica counts (0 uses colocated replicas)")
 	flags.IntVar(&config.BatchSize, "batch", config.BatchSize, "maximum active requests per replica")
 	flags.Int64Var(&config.ActiveKVTokens, "active-kv-tokens", config.ActiveKVTokens, "active KV reserved-token capacity per replica (0 disables capacity limit)")
+	flags.IntVar(&config.KVBypassLimit, "kv-bypass-limit", config.KVBypassLimit, "maximum overtakes per queued request per stage (0 preserves FIFO; needs active KV capacity)")
 	flags.IntVar(&config.CacheBlocks, "cache-blocks", config.CacheBlocks, "reusable prefix blocks per replica (0 disables reuse)")
 	flags.IntVar(&config.BlockTokens, "block-tokens", config.BlockTokens, "tokens per prefix block")
 	flags.IntVar(&config.PrefillBudget, "prefill-budget", config.PrefillBudget, "maximum prefill tokens per replica iteration")
@@ -245,16 +246,16 @@ func printTable(out io.Writer, r report) error {
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	fmt.Fprintln(w, "\nActive KV reservations (tokens per replica; conservative, not physical VRAM)")
-	fmt.Fprintln(w, "FLEET\tPOLICY\tCAPACITY\tPEAK\tMEMORY-BLOCKED STEPS\tMEMORY-BLOCKED REPLICA-MS")
+	fmt.Fprintf(w, "\nActive KV reservations (tokens per replica; conservative, not physical VRAM, overtaking limit %d)\n", r.Config.KVBypassLimit)
+	fmt.Fprintln(w, "FLEET\tPOLICY\tCAPACITY\tPEAK\tMEMORY-BLOCKED STEPS\tMEMORY-BLOCKED REPLICA-MS\tBACKFILLED\tMAX OVERTAKES")
 	for _, result := range r.Results {
 		capacity := "unlimited"
 		if result.ActiveKV.CapacityTokensPerReplica > 0 {
 			capacity = strconv.FormatInt(result.ActiveKV.CapacityTokensPerReplica, 10)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%.1f\n", fleetLabel(result.Split), result.Policy,
+		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%.1f\t%d\t%d\n", fleetLabel(result.Split), result.Policy,
 			capacity, result.ActiveKV.PeakTokensPerReplica, result.ActiveKV.BlockedAdmissionSteps,
-			result.ActiveKV.BlockedReplicaUS/1000)
+			result.ActiveKV.BlockedReplicaUS/1000, result.ActiveKV.BackfilledAdmissions, result.ActiveKV.MaxStageOvertakes)
 	}
 	if err := w.Flush(); err != nil || !hasSplit {
 		return err

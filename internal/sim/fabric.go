@@ -50,6 +50,7 @@ func (f *fleet) deliver(t transfer) {
 	}
 	q := t.request
 	q.enteredAt = t.arrival
+	q.overtakes = 0 // admission fairness is scoped to each replica queue stage
 	best.queue = append(best.queue, q)
 	best.outputDebt += int64(q.Output)
 	f.markReady(best)

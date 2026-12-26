@@ -47,6 +47,8 @@ type ActiveKVResult struct {
 	PeakDecodeTokens         int64   `json:"peak_decode_reserved_tokens_per_replica,omitempty"`
 	BlockedAdmissionSteps    int64   `json:"memory_blocked_admission_steps"`
 	BlockedReplicaUS         float64 `json:"memory_blocked_replica_us"`
+	BackfilledAdmissions     int64   `json:"backfilled_admissions"`
+	MaxStageOvertakes        int     `json:"max_overtakes_per_request_stage"`
 }
 
 type SplitResult struct {
