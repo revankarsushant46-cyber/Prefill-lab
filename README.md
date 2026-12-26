@@ -87,8 +87,8 @@ and releases that reservation at handoff to the fabric. The decode worker
 reserves the full prompt-plus-output size again when it admits the delivered
 request. Completed requests release their reservation. A request that exceeds
 capacity even on an empty decode worker is rejected before replay; otherwise
-admission stays FIFO when the head will not fit, even if a smaller request
-behind it might fit.
+admission stays FIFO by default when the head will not fit, even if a smaller
+request behind it might fit.
 
 This intentionally models a worst-case reservation, not a physical GPU
 allocator: the future output length is known from the trace, reusable prefix
@@ -120,6 +120,39 @@ peaking at 10 reserved tokens and 15 µs p95 end-to-end latency. A capacity of
 five admits one at a time, peaking at five tokens, with an 11 µs p95 queue and
 22 µs p95 end-to-end latency. These are virtual-clock model expectations, not
 hardware benchmark measurements.
+
+### Compare FIFO admission with bounded backfill
+
+When KV capacity is enabled, add `-kv-bypass-limit N` (default 0, up to
+1024) to admit a smaller request when the oldest queue entry cannot fit.
+The scheduler checks up to 32 entries after the head, takes the oldest
+fitting request, and increments the overtake count for **every** skipped
+request. Any request whose count has reached N is a barrier against later
+admissions, even when it is not at the head. A fitting head always has
+priority. The counter applies within a replica queue stage and resets at
+split decode delivery. This bounds reordering, not absolute wait time.
+The search and queue shifts have bounded cost; no unbounded search or
+sorting of waiting requests is needed.
+
+For example, the analytic [four-request trace](examples/kv-backfill.jsonl)
+contains a 6-token reservation, a second 6-token reservation, and two
+2-token reservations, all at the same arrival time. With capacity 8 and
+one allowed overtake, the first small request can fill unused memory; the
+second waits until the blocked large request is admitted.
+
+```sh
+go run ./cmd/prefill-lab -trace examples/kv-backfill.jsonl -replicas 1 -batch 4 -prefill-budget 8 -prefill-rate 1000000 -step-overhead-us 1 -decode-step-us 5 -cache-blocks 0 -policies round-robin -active-kv-tokens 8 -kv-bypass-limit 0 -format json
+go run ./cmd/prefill-lab -trace examples/kv-backfill.jsonl -replicas 1 -batch 4 -prefill-budget 8 -prefill-rate 1000000 -step-overhead-us 1 -decode-step-us 5 -cache-blocks 0 -policies round-robin -active-kv-tokens 8 -kv-bypass-limit 1 -format json
+```
+
+The deterministic model assertions are FIFO p95 queue 35 µs and makespan
+43 µs, versus bounded-backfill p95 queue 23 µs and makespan 36 µs, with
+peak reservation 8 in both cases. Request one finishes 1 µs later during
+backfill, illustrating its potential impact on long jobs. These results
+are virtual-clock values, not hardware speedups. JSON and the table expose
+backfilled admissions and maximum overtakes per request stage; blocked
+iteration counts represent an open slot with a queue head that cannot fit
+and no allowable fitting replacement.
 
 ## Measure streaming latency, not just completion
 
@@ -183,7 +216,7 @@ flowchart LR
     A[Trace or seeded generator] --> B[Immutable arrival stream]
     B --> C[One replay per routing policy]
     C --> D[Endpoint picker]
-    D --> E[Per-replica FIFO and active batch]
+    D --> E[Per-replica admission queue and active batch]
     E --> F[Prefill iterations]
     F --> G[Per-replica LRU prefix cache]
     G --> D

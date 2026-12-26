@@ -19,6 +19,7 @@ type Config struct {
 	BatchSize        int   `json:"batch_size"`
 	CacheBlocks      int   `json:"cache_blocks_per_replica"`
 	ActiveKVTokens   int64 `json:"active_kv_tokens_per_replica"`
+	KVBypassLimit    int   `json:"kv_bypass_limit"`
 	BlockTokens      int   `json:"block_tokens"`
 	PrefillBudget    int   `json:"prefill_tokens_per_step"`
 	PrefillPerSecond int64 `json:"prefill_tokens_per_second"`
@@ -52,6 +53,7 @@ func (c Config) Validate() error {
 		{"batch size", int64(c.BatchSize), 1024, 1},
 		{"cache blocks per replica", int64(c.CacheBlocks), 1_048_576, 0},
 		{"active KV token capacity per replica", c.ActiveKVTokens, 1 << 40, 0},
+		{"KV bypass limit", int64(c.KVBypassLimit), 1024, 0},
 		{"block tokens", int64(c.BlockTokens), 4096, 1},
 		{"prefill budget", int64(c.PrefillBudget), 1_048_576, 1},
 		{"prefill tokens per second", c.PrefillPerSecond, 1_000_000_000, 1},
@@ -64,6 +66,9 @@ func (c Config) Validate() error {
 		if field.value < field.minimum || field.value > field.max {
 			return fmt.Errorf("%s must be between %d and %d", field.name, field.minimum, field.max)
 		}
+	}
+	if c.KVBypassLimit > 0 && c.ActiveKVTokens == 0 {
+		return fmt.Errorf("KV bypass limit requires a positive active KV token capacity")
 	}
 	if c.PrefillReplicas < 0 || c.PrefillReplicas >= c.Replicas {
 		return fmt.Errorf("prefill replicas must be zero or leave at least one decode replica")
