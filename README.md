@@ -77,7 +77,7 @@ Supply arrival-ordered JSON Lines using microseconds relative to the start of th
 {"arrival_us":22000,"tenant":"docs","prefix_blocks":[11,12,13],"prompt_tokens":224,"output_tokens":30}
 ```
 
-`prefix_blocks` contains ordered IDs for the reusable leading token blocks. The default block size is 16 tokens. Give identical blocks the same ID within a tenant. Prefill Lab interns each block with its preceding prefix and tenant, so matching stops at the first divergent block. Omit the array for a request with no reusable prefix. Each row supplies the complete prompt length and a recorded or planned output length.
+`prefix_blocks` contains ordered IDs for the reusable leading token blocks. The default block size is 16 tokens. Give identical blocks the same ID within a tenant. Prefill Lab interns each block with its preceding prefix and tenant, so matching stops at the first divergent block. Omit the array or use an empty array for a request with no reusable prefix. Null values and duplicate or incorrectly cased field names are rejected rather than silently changing the trace. Each row supplies the complete prompt length and a recorded or planned output length.
 
 The synthetic workload uses Zipf-distributed prefix popularity across eight tenants. The `burst` profile periodically concentrates requests on one prefix while raising the arrival rate. The `steady` profile keeps the arrival rate and popularity distribution constant.
 

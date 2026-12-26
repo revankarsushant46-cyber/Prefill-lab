@@ -52,11 +52,78 @@ func (c *compiler) compile(tenant string, blocks []uint64) []uint64 {
 }
 
 type traceRow struct {
-	Arrival *int64   `json:"arrival_us"`
-	Tenant  string   `json:"tenant"`
-	Blocks  []uint64 `json:"prefix_blocks"`
-	Prompt  int      `json:"prompt_tokens"`
-	Output  int      `json:"output_tokens"`
+	Arrival *int64
+	Tenant  string
+	Blocks  traceBlocks
+	Prompt  int
+	Output  int
+}
+
+type traceBlocks []uint64
+
+func (b *traceBlocks) UnmarshalJSON(data []byte) error {
+	// encoding/json silently decodes null array elements into zero-valued
+	// uint64s. Zero is a valid prefix ID, so that would fabricate cache hits.
+	if bytes.Contains(data, []byte("null")) {
+		return fmt.Errorf("prefix_blocks must contain integer IDs, not null")
+	}
+	var ids []uint64
+	if err := json.Unmarshal(data, &ids); err != nil {
+		return err
+	}
+	*b = ids
+	return nil
+}
+
+// Decode the documented field names exactly once rather than allowing
+// encoding/json's case-insensitive matching and last-write-wins duplicate keys.
+func decodeTraceRow(data []byte) (traceRow, error) {
+	var row traceRow
+	dec := json.NewDecoder(bytes.NewReader(data))
+	start, err := dec.Token()
+	if err != nil || start != json.Delim('{') {
+		return row, fmt.Errorf("expected one JSON object")
+	}
+	seen := make(map[string]bool, 5)
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return row, err
+		}
+		key, ok := token.(string)
+		if !ok {
+			return row, fmt.Errorf("expected a field name")
+		}
+		if seen[key] {
+			return row, fmt.Errorf("duplicate trace field %q", key)
+		}
+		seen[key] = true
+		var target any
+		switch key {
+		case "arrival_us":
+			target = &row.Arrival
+		case "tenant":
+			target = &row.Tenant
+		case "prefix_blocks":
+			target = &row.Blocks
+		case "prompt_tokens":
+			target = &row.Prompt
+		case "output_tokens":
+			target = &row.Output
+		default:
+			return row, fmt.Errorf("unknown trace field %q", key)
+		}
+		if err := dec.Decode(target); err != nil {
+			return row, fmt.Errorf("%s: %w", key, err)
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return row, err
+	}
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+		return row, fmt.Errorf("expected one JSON object")
+	}
+	return row, nil
 }
 
 // Read parses arrival-ordered JSON Lines. A prefix block only matches within
@@ -80,14 +147,9 @@ func Read(ctx context.Context, input io.Reader, blockTokens int) ([]sim.Request,
 		if len(data) == 0 {
 			continue
 		}
-		var row traceRow
-		dec := json.NewDecoder(bytes.NewReader(data))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&row); err != nil {
+		row, err := decodeTraceRow(data)
+		if err != nil {
 			return nil, fmt.Errorf("trace line %d: %w", line, err)
-		}
-		if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
-			return nil, fmt.Errorf("trace line %d: expected one JSON object", line)
 		}
 		if row.Arrival == nil || *row.Arrival < previous || *row.Arrival > sim.MaxArrivalUS {
 			return nil, fmt.Errorf("trace line %d: arrival_us must be nonnegative and nondecreasing", line)
