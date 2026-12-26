@@ -154,6 +154,18 @@ type sweepReport struct {
 	Frontier      []int               `json:"frontier_ids"`
 }
 
+const replayHashScope = "prefill-lab/replay-input/v1 (ordered normalized requests and block tokens)"
+
+func normalizeExpectedFingerprint(input string) (string, error) {
+	if len(input) != sha256.Size*2 {
+		return "", fmt.Errorf("-expect-replay-sha256 must be a 64-character hexadecimal SHA-256")
+	}
+	if _, err := hex.DecodeString(input); err != nil {
+		return "", fmt.Errorf("-expect-replay-sha256 must be a 64-character hexadecimal SHA-256")
+	}
+	return strings.ToLower(input), nil
+}
+
 // Hash the ordered, normalized simulator input, not the textual source file.
 // Fixed-width values and lengths distinguish requests and reusable prefixes.
 func replayFingerprint(ctx context.Context, blocks int, requests []sim.Request) (string, error) {
@@ -192,14 +204,10 @@ func runSweep(ctx context.Context, grid sweepGrid, base report, requests []sim.R
 	if err := grid.validateWorkload(len(requests)); err != nil {
 		return sweepReport{}, err
 	}
-	fingerprint, err := replayFingerprint(ctx, base.Config.BlockTokens, requests)
-	if err != nil {
-		return sweepReport{}, err
-	}
 	r := sweepReport{
 		SchemaVersion: 1, Kind: "configuration_sweep", Source: base.Source,
-		Synthetic: base.Synthetic, TraceSHA256: fingerprint,
-		HashScope: "prefill-lab/replay-input/v1 (ordered normalized requests and block tokens)",
+		Synthetic: base.Synthetic, TraceSHA256: base.TraceSHA256,
+		HashScope: base.HashScope,
 		Parallel: base.Parallel, Scenarios: make([]sweepScenario, 0, grid.count),
 		Objectives: []string{"min:p95_ttft_us", "min:p95_end_to_end_us", "max:slo_requests_per_second"},
 	}

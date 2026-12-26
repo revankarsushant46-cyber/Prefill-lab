@@ -191,3 +191,96 @@ func TestSweepRecordedTraceLimitIsAppliedDuringRead(t *testing.T) {
 		t.Fatalf("want early request-limit rejection and no report; got %v %s", err, out.String())
 	}
 }
+
+func TestReplayFingerprintCLIProvenanceAndGate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "trace.jsonl")
+	const original = `{"arrival_us":0,"tenant":"a","prefix_blocks":[99],"prompt_tokens":4,"output_tokens":1}` + "\n" +
+		`{"arrival_us":0,"tenant":"a","prefix_blocks":[99],"prompt_tokens":4,"output_tokens":2}` + "\n"
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{
+		"-trace", path, "-replicas", "1", "-block-tokens", "4",
+		"-prefill-budget", "8", "-policies", "round-robin",
+	}
+	runCLI := func(extra ...string) (string, error) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		err := run(context.Background(), append(append([]string{}, args...), extra...), &out, &errOut)
+		return out.String(), err
+	}
+	parseReport := func(extra ...string) report {
+		t.Helper()
+		output, err := runCLI(append([]string{"-format", "json"}, extra...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r report
+		if err := json.Unmarshal([]byte(output), &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	legacy, err := runCLI("-format", "json")
+	if err != nil || strings.Contains(legacy, "replay_input_sha256") || strings.Contains(legacy, "replay_input_hash_scope") {
+		t.Fatalf("ordinary report without opt-in changed: %v %s", err, legacy)
+	}
+	table, err := runCLI("-fingerprint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := parseReport("-fingerprint")
+	if len(baseline.TraceSHA256) != 64 || baseline.HashScope != replayHashScope ||
+		!strings.Contains(table, "Replay input SHA-256: "+baseline.TraceSHA256) {
+		t.Fatalf("missing fingerprint in ordinary report: %+v %s", baseline, table)
+	}
+
+	// Change only textual serialization. The parsed replay input is identical.
+	rewritten := strings.ReplaceAll(original, `"tenant":"a"`, `"tenant" : "a"`)
+	if err := os.WriteFile(path, []byte(rewritten), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expected := strings.ToUpper(baseline.TraceSHA256)
+	verified := parseReport("-expect-replay-sha256", expected, "-batch", "1")
+	if verified.TraceSHA256 != baseline.TraceSHA256 || verified.Config.BatchSize != 1 {
+		t.Fatalf("expected gate should verify replay identity, not model configuration: %+v", verified)
+	}
+	output, err := runCLI("-format", "json", "-sweep-batches", "1,2", "-expect-replay-sha256", expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var grid sweepReport
+	if err := json.Unmarshal([]byte(output), &grid); err != nil {
+		t.Fatal(err)
+	}
+	if grid.TraceSHA256 != baseline.TraceSHA256 || grid.HashScope != baseline.HashScope {
+		t.Fatal("sweep and ordinary mode must use the same fingerprint scope")
+	}
+
+	// Change compiled prefix sharing without changing arrivals or token counts.
+	divergent := strings.Replace(rewritten, `"prefix_blocks":[99]`, `"prefix_blocks":[100]`, 1)
+	if err := os.WriteFile(path, []byte(divergent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	changed := parseReport("-fingerprint")
+	if changed.TraceSHA256 == baseline.TraceSHA256 {
+		t.Fatal("fingerprint ignored changed prefix reuse")
+	}
+	for _, mode := range [][]string{nil, {"-sweep-batches", "1,2"}} {
+		// The intentionally undersized active KV capacity would fail inside
+		// Replay. The preflight fingerprint error must be encountered first.
+		extra := append([]string{"-format", "json", "-expect-replay-sha256", expected, "-active-kv-tokens", "1"}, mode...)
+		output, err := runCLI(extra...)
+		if err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") || !strings.Contains(err.Error(), "no replay performed") || output != "" {
+			t.Fatalf("mismatch should block all replays and reports: %v %s", err, output)
+		}
+	}
+	for _, invalid := range []string{"", "abc", strings.Repeat("z", 64)} {
+		var out, errOut bytes.Buffer
+		err := run(context.Background(), []string{"-trace", filepath.Join(dir, "missing.jsonl"), "-expect-replay-sha256", invalid}, &out, &errOut)
+		if err == nil || !strings.Contains(err.Error(), "64-character hexadecimal") || out.Len() != 0 {
+			t.Fatalf("invalid expected hash must fail before loading: %v %s", err, out.String())
+		}
+	}
+}
