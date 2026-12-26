@@ -27,6 +27,8 @@ type session struct {
 	request         queuedRequest
 	prefill, output int
 	ttft            int64
+	lastTokenAt     int64
+	maxTokenGap     int64
 }
 
 type replica struct {
@@ -83,6 +85,7 @@ func Replay(ctx context.Context, config Config, requests []Request, policy Polic
 		return Result{}, fmt.Errorf("trace contains no requests")
 	}
 	var previous int64
+	spacingCount := 0
 	for i, r := range requests {
 		if i%4096 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -101,11 +104,14 @@ func Replay(ctx context.Context, config Config, requests []Request, policy Polic
 		if config.ActiveKVTokens > 0 && int64(r.Prompt)+int64(r.Output) > config.ActiveKVTokens {
 			return Result{}, fmt.Errorf("request %d requires %d active KV tokens but capacity is %d", i+1, int64(r.Prompt)+int64(r.Output), config.ActiveKVTokens)
 		}
+		if r.Output > 1 {
+			spacingCount++
+		}
 		previous = r.At
 	}
 	f := fleet{
 		config: config, policy: policy, workers: make([]replica, config.Replicas),
-		metrics: newMeasurements(policy, len(requests), config),
+		metrics: newMeasurements(policy, len(requests), spacingCount, config),
 	}
 	for i := range f.workers {
 		w := &f.workers[i]
@@ -174,6 +180,9 @@ func Replay(ctx context.Context, config Config, requests []Request, policy Polic
 	}
 	if len(f.metrics.e2e) != len(requests) {
 		return Result{}, fmt.Errorf("internal error: replay completed %d of %d requests", len(f.metrics.e2e), len(requests))
+	}
+	if len(f.metrics.tpot) != spacingCount || len(f.metrics.worstGap) != spacingCount {
+		return Result{}, fmt.Errorf("internal error: incomplete token spacing measurements")
 	}
 	return f.metrics.summarize(now-requests[0].At, config.Replicas), nil
 }
@@ -346,7 +355,10 @@ func (f *fleet) finishStep(w *replica, now int64) error {
 			if s.output == s.request.Output {
 				s.ttft = now - s.request.At
 				f.metrics.ttft = append(f.metrics.ttft, s.ttft)
+			} else {
+				s.maxTokenGap = max(s.maxTokenGap, now-s.lastTokenAt)
 			}
+			s.lastTokenAt = now
 			s.output--
 			w.outputDebt--
 		}
@@ -357,7 +369,21 @@ func (f *fleet) finishStep(w *replica, now int64) error {
 		w.kvReserved -= w.reservation(s.request.Request)
 		e2e := now - s.request.At
 		f.metrics.e2e = append(f.metrics.e2e, e2e)
-		if s.ttft <= f.config.TTFTTargetUS && e2e <= f.config.E2ETargetUS {
+		// Keep two request-sized series, not all emitted-token timestamps.
+		// Ceiling to whole microseconds preserves an integer SLO threshold.
+		tpot := int64(0)
+		if s.request.Output > 1 {
+			elapsed := e2e - s.ttft
+			intervals := int64(s.request.Output - 1)
+			tpot = elapsed / intervals
+			if elapsed%intervals != 0 {
+				tpot++
+			}
+			f.metrics.tpot = append(f.metrics.tpot, tpot)
+			f.metrics.worstGap = append(f.metrics.worstGap, s.maxTokenGap)
+		}
+		if s.ttft <= f.config.TTFTTargetUS && e2e <= f.config.E2ETargetUS &&
+			(f.config.TPOTTargetUS == 0 || s.request.Output == 1 || tpot <= f.config.TPOTTargetUS) {
 			f.metrics.result.SLOMet++
 		}
 	}

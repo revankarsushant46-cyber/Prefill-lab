@@ -204,3 +204,67 @@ func TestActiveKVCapacityDoesNotDiscountCachedPrefix(t *testing.T) {
 		t.Fatalf("reservation should remain conservative when prefill compute is reused: %+v", result)
 	}
 }
+
+func TestTokenSpacingCapturesMixedPrefillStallAndOptionalSLO(t *testing.T) {
+	config := smallConfig()
+	config.BatchSize = 2
+	config.TTFTTargetUS, config.E2ETargetUS = 100, 100
+	requests := []Request{{Prompt: 4, Output: 3}, {At: 11, Prompt: 4, Output: 1}}
+	result, err := Replay(context.Background(), config, requests, RoundRobin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spacing := result.TokenSpacing
+	// Request one emits at 11us, 21us and 27us: a prefill makes
+	// its second token slower than the normal 6us decode iteration.
+	if spacing == nil || spacing.Requests != 1 || spacing.TPOT != (Percentiles{8, 8, 8}) ||
+		spacing.WorstGap != (Percentiles{10, 10, 10}) || result.SLOMet != 2 {
+		t.Fatalf("unexpected token spacing: %+v, result: %+v", spacing, result)
+	}
+	config.TPOTTargetUS = 7
+	stricter, err := Replay(context.Background(), config, requests, RoundRobin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stricter.SLOMet != 1 || stricter.TokenSpacing == nil || stricter.TokenSpacing.Requests != 1 ||
+		*stricter.TokenSpacing != *spacing || stricter.TTFT != result.TTFT || stricter.EndToEnd != result.EndToEnd {
+		t.Fatalf("target should only change SLO accounting; got %+v", stricter)
+	}
+}
+
+func TestTokenSpacingRoundsUpAndDoesNotInventSingleTokenIntervals(t *testing.T) {
+	config := smallConfig()
+	config.BatchSize = 2
+	requests := []Request{{Prompt: 4, Output: 4}, {At: 11, Prompt: 4, Output: 1}}
+	result, err := Replay(context.Background(), config, requests, RoundRobin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First request emits at 11, 21, 27, 33: ceil(22/3)=8us.
+	if result.TokenSpacing == nil || result.TokenSpacing.TPOT.P95 != 8 || result.TokenSpacing.WorstGap.P95 != 10 {
+		t.Fatalf("wrong rounded TPOT: %+v", result.TokenSpacing)
+	}
+	config.TPOTTargetUS = 1
+	single, err := Replay(context.Background(), config, []Request{{Prompt: 4, Output: 1}}, RoundRobin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if single.TokenSpacing != nil || single.SLOMet != 1 {
+		t.Fatalf("one-token output has no measurable interval: %+v", single)
+	}
+}
+
+func TestSplitTokenSpacingExcludesPrefillAndTransfer(t *testing.T) {
+	config := smallConfig()
+	config.Replicas, config.PrefillReplicas = 2, 1
+	config.KVBytesPerToken, config.FabricMiBPerSec, config.FabricLatencyUS = 1, 1, 7
+	result, err := Replay(context.Background(), config, []Request{{Prompt: 4, Output: 3}}, Balanced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.TokenSpacing == nil || result.TokenSpacing.Requests != 1 ||
+		result.TokenSpacing.TPOT.P95 != 6 || result.TokenSpacing.WorstGap.P95 != 6 ||
+		result.TTFT.P95 != 22 || result.EndToEnd.P95 != 34 {
+		t.Fatalf("wrong split token spacing: %+v", result)
+	}
+}
