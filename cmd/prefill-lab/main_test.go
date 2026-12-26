@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"prefill-lab/internal/workload"
 )
 
 func TestPolicyResultsStayOrderedAndDeterministic(t *testing.T) {
@@ -176,5 +178,36 @@ func TestKVBackfillCLI(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "BACKFILLED") || !strings.Contains(stdout.String(), "MAX OVERTAKES") {
 		t.Fatalf("table missing fairness metrics: %s", stdout.String())
+	}
+}
+
+func TestTraceRejectsDirectoriesAndChecksOpenedFileSize(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	dir := t.TempDir()
+	for _, sweep := range []bool{false, true} {
+		args := []string{"-trace", dir, "-format", "json", "-policies", "round-robin"}
+		if sweep {
+			args = append(args, "-sweep-batches", "1,2")
+		}
+		err := run(context.Background(), args, &stdout, &stderr)
+		if err == nil || !strings.Contains(err.Error(), "trace must be a regular file") || stdout.Len() != 0 {
+			t.Fatalf("sweep=%t: expected regular-file rejection, got %v; report=%s", sweep, err, stdout.String())
+		}
+	}
+	path := filepath.Join(dir, "trace.jsonl")
+	if err := os.WriteFile(path, []byte("not JSON\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	requests, err := readFile(context.Background(), path, 4, workload.TraceLimits{Bytes: 3})
+	if err == nil || !strings.Contains(err.Error(), "3 encoded-byte limit") || requests != nil {
+		t.Fatalf("oversized regular file should fail before JSON parsing: requests=%v, err=%v", requests, err)
+	}
+	data := []byte("{\"arrival_us\":0,\"tenant\":\"demo\",\"prompt_tokens\":4,\"output_tokens\":1}\n")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	requests, err = readFile(context.Background(), path, 4, workload.TraceLimits{Bytes: int64(len(data))})
+	if err != nil || len(requests) != 1 {
+		t.Fatalf("valid trace at exact encoded-byte limit rejected: requests=%v, err=%v", requests, err)
 	}
 }
