@@ -2,6 +2,7 @@ package workload
 
 import (
 	"context"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -105,5 +106,86 @@ func BenchmarkReplayBalanced(b *testing.B) {
 		if result.Requests != len(requests) {
 			b.Fatalf("completed %d of %d requests", result.Requests, len(requests))
 		}
+	}
+}
+
+func TestTraceRejectsAmbiguousUnicodeTenantIDs(t *testing.T) {
+	const begin = `{"arrival_us":0,"tenant":`
+	const end = `,"prompt_tokens":16,"output_tokens":1,"prefix_blocks":[1]}`
+	for _, tc := range []struct{ raw, want string }{
+		{`"\uD800"`, "unpaired UTF-16"},
+		{`"\uD801"`, "unpaired UTF-16"},
+		{`"\uDC00"`, "unpaired UTF-16"},
+		{`"\uD800\u0041"`, "unpaired UTF-16"},
+		{`"\uD800x"`, "unpaired UTF-16"},
+		{`"\uD800\\uDC00"`, "unpaired UTF-16"},
+		{"\"" + string([]byte{0xff}) + "\"", "valid UTF-8"},
+		{"\"" + string([]byte{0xfe}) + "\"", "valid UTF-8"},
+	} {
+		if got, err := Read(context.Background(), strings.NewReader(begin+tc.raw+end), 16); err == nil || !strings.Contains(err.Error(), tc.want) || got != nil {
+			t.Fatalf("want %s error and no trace for %q, got %v %v", tc.want, tc.raw, got, err)
+		}
+	}
+	// A literal supplementary character and its paired UTF-16 serialization
+	// denote the same identifier. Literal backslash-u and valid U+FFFD are
+	// distinct identifiers and must not accidentally reuse that prefix.
+	var rows []string
+	for _, raw := range []string{`"😀"`, `"\uD83D\uDE00"`, `"\\uD800"`, `"�"`, `"\uFFFD"`, `"escaped\"quote"`} {
+		rows = append(rows, begin+raw+end)
+	}
+	got, err := Read(context.Background(), strings.NewReader(strings.Join(rows, "\n")), 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Blocks[0] != got[1].Blocks[0] || got[3].Blocks[0] != got[4].Blocks[0] ||
+		got[0].Blocks[0] == got[2].Blocks[0] || got[2].Blocks[0] == got[3].Blocks[0] ||
+		got[0].Blocks[0] == got[3].Blocks[0] || got[5].Blocks[0] == got[0].Blocks[0] {
+		t.Fatalf("incorrect Unicode cache identities: %+v", got)
+	}
+}
+
+// Supply one row per Read so an incremental rejection can be distinguished
+// from eager parsing of the entire stream.
+type rowReader struct {
+	row   string
+	calls int
+}
+
+func (r *rowReader) Read(p []byte) (int, error) {
+	r.calls++
+	if r.calls > 3 {
+		return 0, io.ErrUnexpectedEOF
+	}
+	return copy(p, r.row), nil
+}
+
+func TestReadLimitedStopsAtRequestAndPrefixBounds(t *testing.T) {
+	const row = `{"arrival_us":0,"tenant":"x","prompt_tokens":32,"output_tokens":1,"prefix_blocks":[1,2]}` + "\n"
+	for _, tc := range []struct {
+		limits TraceLimits
+		want   string
+	}{
+		{TraceLimits{Requests: 2}, "2 request limit"},
+		{TraceLimits{PrefixBlocks: 4}, "4 prefix-entry limit"},
+	} {
+		r := &rowReader{row: row}
+		got, err := ReadLimited(context.Background(), r, 16, tc.limits)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || got != nil || r.calls != 3 {
+			t.Fatalf("expected early rejection on row 3 for %s, got %v %v with %d reads", tc.want, got, err, r.calls)
+		}
+	}
+	input := row + "\n" + row + "\n"
+	limits := TraceLimits{Requests: 2, PrefixBlocks: 4, Bytes: int64(len(input))}
+	got, err := ReadLimited(context.Background(), strings.NewReader(input), 16, limits)
+	if err != nil || len(got) != 2 || !reflect.DeepEqual(got[0].Blocks, got[1].Blocks) {
+		t.Fatalf("exact limits and blank rows should succeed, got %v %v", got, err)
+	}
+	limits.Bytes--
+	if got, err := ReadLimited(context.Background(), strings.NewReader(input), 16, limits); err == nil || !strings.Contains(err.Error(), "encoded-byte limit") || got != nil {
+		t.Fatalf("byte overflow must reject rather than silently truncate: %v %v", got, err)
+	}
+	limits.Bytes = -1
+	if _, err := ReadLimited(context.Background(), strings.NewReader(input), 16, limits); err == nil {
+		t.Fatal("negative byte limit must fail")
 	}
 }

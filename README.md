@@ -221,6 +221,12 @@ requires a positive fixed active-KV capacity.
 The sweep validates every configuration before replay, rejects repeated
 axis values and caps the Cartesian product at **64 scenarios**, the total
 request/scenario product at two million, and concurrent replays at eight.
+For recorded traces, the request cap is enforced during parsing, before
+retaining excess requests. Sweep trace ingestion also stops at 128 MiB
+of encoded input or eight million total prefix entries (including repeated
+prefixes); these caps reduce allocation risk while loading the trace, not
+a guarantee of peak process memory. Seeded traces retain their existing
+shared-prefix generator. The ordinary CLI does not have these new sweep caps.
 The bound counts request replays, not all simulated compute iterations;
 use small traces for rapid iteration. Work is grouped by configuration
 and each group uses the existing parallel policy/split worker pool.
@@ -275,7 +281,7 @@ Supply arrival-ordered JSON Lines using microseconds relative to the start of th
 {"arrival_us":22000,"tenant":"docs","prefix_blocks":[11,12,13],"prompt_tokens":224,"output_tokens":30}
 ```
 
-`prefix_blocks` contains ordered IDs for the reusable leading token blocks. The default block size is 16 tokens. Give identical blocks the same ID within a tenant. Prefill Lab interns each block with its preceding prefix and tenant, so matching stops at the first divergent block. Omit the array or use an empty array for a request with no reusable prefix. Null values and duplicate or incorrectly cased field names are rejected rather than silently changing the trace. Each row supplies the complete prompt length and a recorded or planned output length.
+`prefix_blocks` contains ordered IDs for the reusable leading token blocks. The default block size is 16 tokens. Give identical blocks the same ID within a tenant. Prefill Lab interns each block with its preceding prefix and tenant, so matching stops at the first divergent block. Omit the array or use an empty array for a request with no reusable prefix. Null values and duplicate or incorrectly cased field names are rejected rather than silently changing the trace. Invalid UTF-8 and unpaired UTF-16 surrogate escapes in a tenant identifier are rejected to prevent different malformed identifiers collapsing into the same cache identity. Valid Unicode and paired escapes are accepted. Each row supplies the complete prompt length and a recorded or planned output length.
 
 The synthetic workload uses Zipf-distributed prefix popularity across eight tenants. The `burst` profile periodically concentrates requests on one prefix while raising the arrival rate. The `steady` profile keeps the arrival rate and popularity distribution constant.
 

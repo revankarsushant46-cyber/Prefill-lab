@@ -10,7 +10,9 @@ import (
 	"io"
 	"math"
 	"math/rand"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"prefill-lab/internal/sim"
 )
@@ -79,6 +81,9 @@ func (b *traceBlocks) UnmarshalJSON(data []byte) error {
 // encoding/json's case-insensitive matching and last-write-wins duplicate keys.
 func decodeTraceRow(data []byte) (traceRow, error) {
 	var row traceRow
+	if !utf8.Valid(data) {
+		return row, fmt.Errorf("trace row must be valid UTF-8")
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	start, err := dec.Token()
 	if err != nil || start != json.Delim('{') {
@@ -103,7 +108,14 @@ func decodeTraceRow(data []byte) (traceRow, error) {
 		case "arrival_us":
 			target = &row.Arrival
 		case "tenant":
-			target = &row.Tenant
+			var raw json.RawMessage
+			if err := dec.Decode(&raw); err != nil {
+				return row, fmt.Errorf("tenant: %w", err)
+			}
+			if err := decodeTenant(raw, &row.Tenant); err != nil {
+				return row, fmt.Errorf("tenant: %w", err)
+			}
+			continue
 		case "prefix_blocks":
 			target = &row.Blocks
 		case "prompt_tokens":
@@ -126,26 +138,92 @@ func decodeTraceRow(data []byte) (traceRow, error) {
 	return row, nil
 }
 
+// JSON's standard string decoder silently replaces unpaired UTF-16
+// surrogate escapes with U+FFFD. Reject them in tenant IDs rather than
+// accidentally sharing reusable prefixes between malformed identities.
+func decodeTenant(data []byte, tenant *string) error {
+	if err := json.Unmarshal(data, tenant); err != nil {
+		return err
+	}
+	for i := 1; i < len(data)-1; i++ {
+		if data[i] != '\\' {
+			continue
+		}
+		i++
+		if data[i] != 'u' {
+			continue
+		}
+		// Unmarshal already checked JSON string escape syntax.
+		code, _ := strconv.ParseUint(string(data[i+1:i+5]), 16, 16)
+		i += 4
+		if code >= 0xdc00 && code <= 0xdfff {
+			return fmt.Errorf("unpaired UTF-16 surrogate escape")
+		}
+		if code >= 0xd800 && code <= 0xdbff {
+			if i+6 >= len(data) || data[i+1] != '\\' || data[i+2] != 'u' {
+				return fmt.Errorf("unpaired UTF-16 surrogate escape")
+			}
+			low, err := strconv.ParseUint(string(data[i+3:i+7]), 16, 16)
+			if err != nil || low < 0xdc00 || low > 0xdfff {
+				return fmt.Errorf("unpaired UTF-16 surrogate escape")
+			}
+			i += 6
+		}
+	}
+	return nil
+}
+
+// TraceLimits bounds retained request and compiled prefix entries and the
+// encoded bytes scanned. Zero disables a limit. Read remains unrestricted
+// by aggregate limits for existing callers; sweeps use bounded input instead.
+type TraceLimits struct {
+	Requests, PrefixBlocks int
+	Bytes                  int64
+}
+
 // Read parses arrival-ordered JSON Lines. A prefix block only matches within
 // the same tenant and when every preceding block also matches.
 func Read(ctx context.Context, input io.Reader, blockTokens int) ([]sim.Request, error) {
+	return ReadLimited(ctx, input, blockTokens, TraceLimits{})
+}
+
+// ReadLimited stops before retaining a request that exceeds the supplied
+// bounds. As with Read, any failure returns no partial trace.
+func ReadLimited(ctx context.Context, input io.Reader, blockTokens int, limits TraceLimits) ([]sim.Request, error) {
+	if limits.Requests < 0 || limits.PrefixBlocks < 0 || limits.Bytes < 0 || limits.Bytes == math.MaxInt64 {
+		return nil, fmt.Errorf("invalid trace limits")
+	}
+	var bounded *io.LimitedReader
+	if limits.Bytes > 0 {
+		// Read one extra byte to distinguish a file at the exact limit from
+		// a truncated prefix of a larger file.
+		bounded = &io.LimitedReader{R: input, N: limits.Bytes + 1}
+		input = bounded
+	}
 	if blockTokens < 1 || blockTokens > 4096 {
 		return nil, fmt.Errorf("block tokens must be between 1 and 4096")
 	}
 	var requests []sim.Request
 	var previous int64
+	prefixCount := 0
 	ids := newCompiler()
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	line := 0
 	for scanner.Scan() {
 		line++
+		if bounded != nil && bounded.N == 0 {
+			return nil, fmt.Errorf("trace exceeds the %d encoded-byte limit", limits.Bytes)
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		data := bytes.TrimSpace(scanner.Bytes())
 		if len(data) == 0 {
 			continue
+		}
+		if limits.Requests > 0 && len(requests) >= limits.Requests {
+			return nil, fmt.Errorf("trace line %d: trace exceeds the %d request limit", line, limits.Requests)
 		}
 		row, err := decodeTraceRow(data)
 		if err != nil {
@@ -161,10 +239,19 @@ func Read(ctx context.Context, input io.Reader, blockTokens int) ([]sim.Request,
 			row.Output > sim.MaxOutputTokens || len(row.Blocks) > row.Prompt/blockTokens {
 			return nil, fmt.Errorf("trace line %d: invalid prompt_tokens, output_tokens, or prefix_blocks", line)
 		}
+		if limits.PrefixBlocks > 0 {
+			if len(row.Blocks) > limits.PrefixBlocks-prefixCount {
+				return nil, fmt.Errorf("trace line %d: trace exceeds the %d prefix-entry limit", line, limits.PrefixBlocks)
+			}
+			prefixCount += len(row.Blocks)
+		}
 		requests = append(requests, sim.Request{
 			At: *row.Arrival, Blocks: ids.compile(row.Tenant, row.Blocks), Prompt: row.Prompt, Output: row.Output,
 		})
 		previous = *row.Arrival
+	}
+	if bounded != nil && bounded.N == 0 {
+		return nil, fmt.Errorf("trace exceeds the %d encoded-byte limit", limits.Bytes)
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read trace near line %d: %w", line+1, err)

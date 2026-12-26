@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -169,5 +170,24 @@ func TestSweepAllAxesAndValidation(t *testing.T) {
 	grid := sweepGrid{count: 64}
 	if grid.validateWorkload(31_250) != nil || grid.validateWorkload(31_251) == nil {
 		t.Fatal("request-replay bound must allow the exact limit and reject excess")
+	}
+}
+
+func TestSweepRecordedTraceLimitIsAppliedDuringRead(t *testing.T) {
+	// 16 split choices * four policies = the maximum grid size. The
+	// normalized replay cap allows 31,250 requests. The first excess row
+	// must fail on the request cap rather than parsing its broken JSON.
+	path := filepath.Join(t.TempDir(), "oversize.jsonl")
+	const row = `{"arrival_us":0,"tenant":"x","prompt_tokens":16,"output_tokens":1}` + "\n"
+	if err := os.WriteFile(path, []byte(strings.Repeat(row, 31_250)+"broken JSON\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	err := run(context.Background(), []string{
+		"-trace", path, "-replicas", "16", "-splits", "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
+		"-sweep-batches", "1", "-format", "json",
+	}, &out, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "trace line 31251: trace exceeds the 31250 request limit") || out.Len() != 0 {
+		t.Fatalf("want early request-limit rejection and no report; got %v %s", err, out.String())
 	}
 }
