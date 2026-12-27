@@ -1,8 +1,9 @@
+import {robustPlans} from "/assets/decision.mjs";
 import {MAX_BYTES, demoTrace, parseAndAnonymize, traceStats} from "/assets/trace.mjs";
 
 const $ = id => document.getElementById(id);
 const browserLocal=document.documentElement.dataset.runtime==="wasm";
-const state = {trace:demoTrace(), scale:500000, report:null, fit:null, active:null, revision:0};
+const state = {view:"scenario",trace:demoTrace(), scale:500000, report:null, fit:null, active:null, revision:0};
 const fleetDefaults = [
   {name:"Nominal fleet",tag:"Colocated baseline",replicas:8,split:0,kv:32768,batch:24,cache:4096,price:2,prefillPrice:2},
   {name:"Capacity loss",tag:"Sustained unavailable replicas",replicas:6,split:0,kv:16384,batch:24,cache:4096,price:2,prefillPrice:2},
@@ -17,13 +18,19 @@ const fmt = n => Number(n).toLocaleString("en-US",{maximumFractionDigits:2});
 const ms = n => Number(n/1000).toLocaleString("en-US",{maximumFractionDigits:3})+" ms";
 const usd = n => n == null ? "N/A" : "$"+Number(n/1000000).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
 function element(tag,text,className) {const el=document.createElement(tag);if(text!=null)el.textContent=text;if(className)el.className=className;return el}
+function showView(view){
+  if(!["scenario","configure","compare"].includes(view))return;
+  state.view=view;
+  for(const name of ["scenario","configure","compare"])$("view-"+name).hidden=name!==view;
+  document.querySelectorAll(".workflow [data-view]").forEach(el=>el.setAttribute("aria-pressed",String(el.dataset.view===view)));
+}
 function status(text,kind="") {$("status").textContent=text;$("status").className="status-message"+(kind?" "+kind:"")}
 function dirty() {
   state.revision++;
   if (state.report && !state.active) status("Inputs changed. The chart and export still belong to the previous completed experiment.");
 }
 function setBusy(kind) {
-  $("run").disabled=!!kind;
+  $("run").disabled=!!kind;$("run-configure").disabled=!!kind;
   $("fit").disabled=!!kind;
   $("cancel").disabled=!kind;
   $("run").lastChild.textContent=kind==="twin"?" Computing…":"Run experiment";
@@ -69,11 +76,14 @@ function showTrace(message) {
   $("trace-span").textContent=ms(s.spanUS);
   $("token-count").textContent=fmt(s.prompt)+" / "+fmt(s.output);
   $("trace-status").textContent=message;
+  renderTraceChart();
   dirty();
 }
 function readNumber(id,minimum,maximum,integer=true) {
   const input=$(id), value=Number(input.value);
   if(input.value.trim()===""||!Number.isFinite(value)||(integer&&!Number.isSafeInteger(value))||value<minimum||value>maximum){
+    const view=input.closest(".workflow-view");if(view?.hidden)showView(view.id.slice(5));
+    if(input.closest("details"))input.closest("details").open=true;
     input.focus();
     throw new Error("Check "+(input.labels?.[0]?.textContent||id)+".");
   }
@@ -152,6 +162,56 @@ function svg(tag,attrs,text){
   Object.entries(attrs).forEach(([k,v])=>el.setAttribute(k,String(v)));
   if(text!=null)el.textContent=text;
   return el;
+}
+function renderTraceChart(){
+  const rows=state.trace,first=rows[0].arrival_us,last=rows.at(-1).arrival_us,span=last-first;
+  const bins=Array.from({length:16},()=>0);
+  for(const row of rows)bins[Math.min(15,Math.floor((row.arrival_us-first)*16/Math.max(1,span)))]++;
+  const peak=Math.max(...bins,1),plot=svg("svg",{viewBox:"0 0 560 184",role:"img","aria-label":"16 equal time bins, busiest bin "+peak+" requests, trace span "+ms(span)});
+  for(const y of [22,64,106,148])plot.append(svg("path",{d:"M38 "+y+"H550",class:"trace-grid"}));
+  for(let i=0;i<bins.length;i++){
+    const barHeight=bins[i]*126/peak;
+    const rect=svg("rect",{x:40+i*31.75,y:148-barHeight,width:23,height:barHeight,rx:3,class:"trace-bar"});
+    rect.append(svg("title",{},bins[i]+" arrivals"));plot.append(rect);
+  }
+  plot.append(svg("text",{x:32,y:25,"text-anchor":"end",class:"trace-axis"},String(peak)));
+  plot.append(svg("text",{x:32,y:151,"text-anchor":"end",class:"trace-axis"},"0"));
+  plot.append(svg("text",{x:38,y:169,class:"trace-axis"},"0 ms"));
+  plot.append(svg("text",{x:550,y:169,"text-anchor":"end",class:"trace-axis"},ms(span)));
+  $("trace-chart").replaceChildren(plot);
+}
+function renderDecision(){
+  if(!state.report)return;
+  const body=$("decision-summary");
+  body.replaceChildren();
+  try{
+    const raw=$("coverage-floor").value.trim(),floor=Number(raw);
+    if(!raw)throw new Error("Choose a minimum SLO coverage.");
+    const {rows,winners}=robustPlans(state.report.conditions,floor);
+    const banner=element("div",null,"decision-banner "+(winners.length?"qualified":"unqualified"));
+    banner.append(element("span",winners.length?"Qualifying decision":"No qualifying plan","decision-label"));
+    if(winners.length){
+      const names=winners.map(w=>w.fleet+" · "+w.policy);
+      banner.append(element("h3",names.length===1?names[0]:names.length+" equal-cost plans"));
+      if(names.length>1)banner.append(element("p",names.join(" / ")));
+      const first=winners[0];
+      banner.append(element("p",fmt(rows.filter(r=>r.qualified).length)+" of "+rows.length+" plans meet "+floor+"% in every condition. Lowest worst-condition cost: "+usd(first.worstCostCeil)+" per SLO-compliant request, rounded upward. Exact cost ties are retained."));
+    }else{
+      banner.append(element("h3","No tested fleet meets "+floor+"% in every condition"));
+      banner.append(element("p","Increase capacity or reconsider the modeled service objectives. No plan is recommended merely because it is cheapest."));
+    }
+    body.append(banner);
+    const table=element("table",null,"decision-table");table.setAttribute("aria-label","Cross-condition robust plan comparison");
+    const head=element("thead"),hr=element("tr");
+    ["Fixed plan","Lowest SLO coverage","Worst p95 TTFT","Worst modeled $/SLO","Coverage decision"].forEach(v=>{const th=element("th",v);th.scope="col";hr.append(th)});head.append(hr);table.append(head);
+    const tbody=element("tbody");
+    for(const r of rows){
+      const isWinner=winners.includes(r),tr=element("tr",null,isWinner?"frontier-row":"");
+      const values=[r.fleet+" · "+r.policy,fmt(r.coverage)+"% ("+r.coverageCondition+")",ms(r.worstTTFT)+" ("+r.ttftCondition+")",r.worstCostCeil===null?"N/A":usd(r.worstCostCeil)+" ("+r.costCondition+")",isWinner?"Minimax cost":r.qualified?"Qualifies":"Below floor"];
+      values.forEach((v,i)=>tr.append(element("td",v,i===4?(isWinner?"good":r.qualified?"":"bad"):"")));tbody.append(tr);
+    }
+    table.append(tbody);const wrap=element("div",null,"table-wrap");wrap.append(table);body.append(wrap);
+  }catch(error){body.append(element("p",error.message,"decision-error"))}
 }
 function chart(condition){
   const chart=svg("svg",{viewBox:"0 0 760 268",role:"img","aria-label":"Modeled cost per SLO-compliant request against p95 time to first token"});
@@ -243,9 +303,23 @@ function showReport(report) {
   report.conditions.forEach((c,i)=>{
     const b=element("button",c.condition.name);b.type="button";b.addEventListener("click",()=>renderCondition(i));$("conditions").append(b);
   });
-  renderCondition(0);$("download").disabled=false;
+  renderCondition(0);renderDecision();$("download").disabled=false;showView("compare");
 }
 buildFleets();
+for(const btn of document.querySelectorAll("[data-view]"))btn.addEventListener("click",()=>{showView(btn.dataset.view);window.scrollTo({top:0,behavior:"instant"})});
+$("run-configure").addEventListener("click",()=>$("run").click());
+$("coverage-floor").addEventListener("input",renderDecision);
+$("case-reset").addEventListener("click",()=>{
+  state.trace=demoTrace();
+  for(const [i,f] of fleetDefaults.entries()){for(const [key] of numericFields)$("fleet-"+i+"-"+key).value=f[key];renderDiagram($("fleet-list").children[i],i);}
+  const defaults={"prefill-rate":24000,"overhead":250,"decode-step":1000,"ttft-slo":250,"e2e-slo":3000,"tpot-slo":0,"window-start":100,"window-end":300,"coverage-floor":95};
+  for(const [id,val] of Object.entries(defaults))$(id).value=val;
+  $("localized").checked=false;$("window-options").hidden=true;
+  $("policies").querySelectorAll("input").forEach((p,i)=>p.checked=i<2);
+  document.querySelector("[data-scale=\"500000\"]").click();
+  showTrace("Sizing example restored: synthetic records only.");
+  renderDecision();
+});
 if(browserLocal){
   $("token").hidden=true;$("token").disabled=true;$("token-label").hidden=true;$("connection-hint").hidden=true;$("wasm-note").hidden=false;
   $("connection-badge").textContent="Browser runtime";$("connection-badge").className="badge connected";
@@ -281,7 +355,7 @@ $("run").addEventListener("click",async()=>{
   try{
     const req=payload(), revision=state.revision;
     status("Computing deterministic replays. No partial report will replace the last result.");
-    const out=await api("/v1/twin",req,"twin");showReport(out);
+    const out=await api("/v1/twin",req,"twin");showReport(out);window.scrollTo({top:0,behavior:"instant"});
     const n=out.conditions.reduce((s,c)=>s+c.scenarios.length,0);
     status(n+" scenarios completed. These results are virtual-clock estimates."+(revision!==state.revision?" Inputs changed during the run; this is the earlier experiment.":""),"done");
   }catch(err){status(err.name==="AbortError"?"Run cancelled. Previous report remains available.":err.message,err.name==="AbortError"?"":"error")}

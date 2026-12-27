@@ -7,7 +7,7 @@ import (
 
 // The application is compiled into the local binary. No runtime file paths,
 // remote fonts, scripts, CDN assets or template-generated HTML are needed.
-//go:embed web/index.html web/workbench.css web/workbench.mjs web/trace.mjs
+//go:embed web/index.html web/workbench.css web/workbench.mjs web/trace.mjs web/decision.mjs
 var workbenchFiles embed.FS
 
 func workbench(w http.ResponseWriter,r *http.Request)bool{
@@ -19,6 +19,8 @@ func workbench(w http.ResponseWriter,r *http.Request)bool{
 		name,contentType="web/workbench.css","text/css; charset=utf-8"
 	case "/assets/workbench.mjs":
 		name,contentType="web/workbench.mjs","text/javascript; charset=utf-8"
+	case "/assets/decision.mjs":
+		name,contentType="web/decision.mjs","text/javascript; charset=utf-8"
 	case "/assets/trace.mjs":
 		name,contentType="web/trace.mjs","text/javascript; charset=utf-8"
 	default:return false

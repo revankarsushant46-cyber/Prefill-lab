@@ -1,33 +1,30 @@
-# Digital twin workbench design
+# Prefill Lab workstation
 
 ## Direction
-An infrastructure exercise sheet made interactive: a compact dark-ink
-instrument header, mineral-blue experiment rail, and cool white workspace.
-It is code-led and functional rather than a cyberpunk or marketing landing
-page. The initial viewport shows the experiment inputs and fleet choices,
-followed by an evidence chart and table only after a real run.
+An evidence-driven engineering workbench for fleet sizing: a disciplined
+workflow strip (Scenario, Configure, Compare), dark mineral-blue header,
+tinted neutral frame and clear white work surfaces. One step at a time,
+with run/cancel visible throughout; compare opens only after a completed
+experiment or explicit navigation. Actual inputs and model outputs lead,
+not decorative imagery or fictitious metrics.
 
 ## System
-- Deep navy header, cool mineral surface, cobalt selection/primary action,
-  slate secondary text, and muted success/warning colors. No gradient,
-  glass, unrelated imagery or decorative animation.
-- One system sans family with a clear compact scale; tabular numbers in
-  editable controls and tables, monospace reserved for computed SHA-256.
-- Consistent 7–12px control/panel radii, fine borders, solid buttons,
-  restrained selected/hover/focus/error states.
-- Native accessible number, password, file, checkbox and text controls;
-  no stock dropdowns. Connection and run status are always text-labeled.
-- The signature interaction is the traffic-condition switch: one real
-  chart/table per stress condition, preserving the same workload identity
-  and preventing cross-condition claims. Empty state is explicitly not an
-  observed chart. The report remains available when edits or a cancelled
-  run invalidate its applicability to the current inputs.
-- On narrow screens the rail becomes a full-width input block; fleets
-  stack and metrics table scrolls independently. Chromium CI checks desktop
-  and mobile document overflow and real delivery from the embedded binary.
+- Deep ink, mineral grays, solid cobalt selection and actions. No gradient,
+  glass, neon or unrelated decorative animation. Use color semantically.
+- System sans at a 16px base; 14px labels; 12–13px supporting metadata.
+  Tabular figures for numeric tables, monospace for actual SHA fingerprints.
+- Sharp, 7–12px control and panel radius; single fine borders, no heavy
+  shadows. Buttons have consistent hover, focus, selected and disabled states.
+- First viewport: real sizing question with illustrative topology,
+  actual trace histogram from metadata, traffic stress and routing inputs.
+  Configure separates fleet layouts and expandable model timing.
+- Compare shows cross-condition qualification, exact minimax cost and
+  per-condition Pareto evidence. Tables scroll independently on phones.
+  Edits retain previous report with explicit staleness status. Empty,
+  no-qualified, tied, cancelled and completed states convey their meaning.
+- No external assets, providers, cloud credential, or GPU claims. The same
+  UI runs through authenticated loopback or browser-local Go WASM.
 
-## Implementation limits
-The workbench is embedded in the Go server to avoid third-party runtime
-assets. The design uses only original CSS and SVG geometry. The layout is
-intentionally dense enough for engineering work, with clear cost, latency
-and SLO definitions; no claim of hardware or real billing performance.
+## Verification
+Cross-platform Go CI and real Chromium exercise native/WASM parity,
+sizing example interaction, exact decision tests and desktop/mobile layout.
