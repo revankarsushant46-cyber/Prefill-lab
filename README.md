@@ -101,6 +101,49 @@ is specific to the included synthetic inputs and pricing assumptions. No qualify
 plans means no recommendation. Adjust the coverage floor on the completed
 report without rerunning; raw JSON export preserves the original engine report.
 
+## Asymmetric active KV budgets
+
+Split serving can use different memory budgets for prefill and decode
+hardware. The existing `active_kv_tokens_per_replica` remains the shared
+fallback (0 means unbounded in the model). Optional positive
+`prefill_active_kv_tokens_per_replica` and
+`decode_active_kv_tokens_per_replica` override it independently in
+split configurations; 0 inherits the shared value. Colocated replicas
+use the common limit and reject stage-specific overrides. These are
+conservative token reservations, not actual physical VRAM.
+
+Prefill-only admission reserves the prompt; decode and colocated
+admission reserve prompt plus the known output length. Each request is
+preflighted against every effective stage of every candidate before
+replay, including sweep and Twin overrides. Stage-specific limits use
+the same bounded oldest-fit backfill and fairness credits. Results
+retain aggregate memory-blocked iterations and now include effective
+prefill/decode capacities, stage-level blocked admission counts, and
+separate peak reservations. The browser's **Memory and queue diagnostics**
+shows these actual model outputs beside queue and transfer percentiles.
+
+For an analytic two-request split example, use one prefill and one decode
+replica, batch 2, common fallback 5 tokens, prefill limit 4, decode limit
+10, and two simultaneous 4-prompt/4-output requests. At 1M prefill
+tokens/s, 1µs overhead, 1µs decode and 1µs transfer serialization, the
+simulation completes at 22µs with one memory-blocked step at each stage.
+The old common limit of 5 correctly cannot admit the full decode request;
+the asymmetric overrides make this plan feasible. Increasing the budgets
+to 8/16 removes memory-induced blocking. No physical GPU timing is
+claimed. Reproduce the case with the included two-record fixture:
+
+```sh
+go run ./cmd/prefill-lab -trace examples/asymmetric-kv.jsonl -replicas 2 -splits 1 -batch 2 -cache-blocks 0 -active-kv-tokens 5 -prefill-active-kv-tokens 4 -decode-active-kv-tokens 10 -prefill-budget 8 -prefill-rate 1000000 -step-overhead-us 1 -decode-step-us 1 -kv-bytes-per-token 1 -fabric-mib-per-sec 1000000 -fabric-latency-us 0 -policies round-robin -format json
+```
+
+CLI flags: `-prefill-active-kv-tokens` and `-decode-active-kv-tokens`
+are available with positive `-splits` values; zero inherits
+`-active-kv-tokens`. The HTTP replay/sweep/Twin endpoints accept the
+same model configuration fields. In Twin, adjust each split fleet's
+stage overrides separately in Configure, run, and inspect the
+per-condition diagnostics. Timing stress preserves the same allocation
+and stage capacities.
+
 ## Timing sensitivity experiments
 
 Optional Twin condition fields model deterministic adverse timings,
@@ -241,8 +284,8 @@ curl -fsS http://127.0.0.1:8080/v1/sweep \
 The JSON has the same `trace`, `config`, optional `policies` and fingerprint
 gate as `/v1/replay`, plus `configurations`: an ordered array of up to eight
 distinct effective configurations. Each overrides only `batch_size`,
-`prefill_tokens_per_step`, `kv_bypass_limit` and/or `prefill_replicas`
-from the base configuration. This keeps the underlying workload, block
+`prefill_tokens_per_step`, `kv_bypass_limit`, `prefill_replicas`, and/or
+shared or stage-specific active KV capacity fields from the base configuration. This keeps the underlying workload, block
 size, SLO and compute constants identical. There are at most 32
 configuration-policy scenarios; the one-million-token-work limit counts
 all of them. A single admission slot and deadline cover the entire sweep;
@@ -725,7 +768,7 @@ flowchart LR
 
 ## Model scope
 
-The simulator represents a homogeneous fleet with an idealized view of cache and queue state. It uses a linear prefill cost, a fixed batched decode cost, and separate capacity limits for active sessions and reusable cache blocks. Split serving assumes one shared link, full-prompt KV transfers, and no backpressure from the decode pool to prefill. The model optionally caps conservative active KV reservations, but omits shared-block accounting, allocator fragmentation, paging/swapping, tokenizer time, telemetry lag and hardware-specific throughput variation. Use calibrated timings and recorded traces to approximate a target deployment.
+The simulator represents homogeneous replicas within each stage with an idealized view of cache and queue state. It uses a linear prefill cost, a fixed batched decode cost, and separate capacity limits for active sessions and reusable cache blocks. Split serving assumes one shared link, full-prompt KV transfers, and no backpressure from the decode pool to prefill. The model optionally caps conservative active KV reservations, but omits shared-block accounting, allocator fragmentation, paging/swapping, tokenizer time, telemetry lag and hardware-specific throughput variation. Use calibrated timings and recorded traces to approximate a target deployment.
 
 ## Verify
 

@@ -62,6 +62,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	splitList := flags.String("splits", "0", "comma-separated prefill replica counts (0 uses colocated replicas)")
 	flags.IntVar(&config.BatchSize, "batch", config.BatchSize, "maximum active requests per replica")
 	flags.Int64Var(&config.ActiveKVTokens, "active-kv-tokens", config.ActiveKVTokens, "active KV reserved-token capacity per replica (0 disables capacity limit)")
+	flags.Int64Var(&config.PrefillKVTokens,"prefill-active-kv-tokens",config.PrefillKVTokens,"split prefill active KV override per replica (0 inherits common limit)")
+	flags.Int64Var(&config.DecodeKVTokens,"decode-active-kv-tokens",config.DecodeKVTokens,"split decode active KV override per replica (0 inherits common limit)")
 	flags.IntVar(&config.KVBypassLimit, "kv-bypass-limit", config.KVBypassLimit, "maximum overtakes per queued request per stage (0 preserves FIFO; needs active KV capacity)")
 	flags.IntVar(&config.CacheBlocks, "cache-blocks", config.CacheBlocks, "reusable prefix blocks per replica (0 disables reuse)")
 	flags.IntVar(&config.BlockTokens, "block-tokens", config.BlockTokens, "tokens per prefix block")
@@ -100,9 +102,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		*expectFingerprint = expected
 	}
-	if err := config.Validate(); err != nil {
-		return err
-	}
+	// parseSplits validates each effective topology and its stage limits.
+	// Stage overrides are meaningful only for the selected split counts.
 	if *parallel < 1 {
 		return fmt.Errorf("parallel must be at least 1")
 	}
@@ -335,6 +336,10 @@ func printTable(out io.Writer, r report) error {
 		capacity := "unlimited"
 		if result.ActiveKV.CapacityTokensPerReplica > 0 {
 			capacity = strconv.FormatInt(result.ActiveKV.CapacityTokensPerReplica, 10)
+		}
+		if m:=result.ActiveKV;result.Split!=nil&&(m.PrefillCapacityTokensPerReplica!=m.CapacityTokensPerReplica||m.DecodeCapacityTokensPerReplica!=m.CapacityTokensPerReplica){
+			format:=func(n int64)string{if n==0{return "unlimited"};return strconv.FormatInt(n,10)}
+			capacity="P:"+format(m.PrefillCapacityTokensPerReplica)+" / D:"+format(m.DecodeCapacityTokensPerReplica)
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%.1f\t%d\t%d\n", fleetLabel(result.Split), result.Policy,
 			capacity, result.ActiveKV.PeakTokensPerReplica, result.ActiveKV.BlockedAdmissionSteps,

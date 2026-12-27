@@ -124,9 +124,8 @@ func serveTwin(ctx context.Context, w http.ResponseWriter, body []byte) {
 	// Check every candidate before simulation. An infeasible memory plan is
 	// a rejected experiment, not fabricated latency or a silently lost row.
 	for _, fleet := range fleets {
-		if fleet.Config.ActiveKVTokens == 0 { continue }
 		for _, request := range req.Trace {
-			if int64(request.Prompt)+int64(request.Output) > fleet.Config.ActiveKVTokens {
+			if fleet.Config.CheckActiveKV(request.Prompt,request.Output)!=nil {
 				reject("infeasible_fleet", "a trace request exceeds a fleet's active KV reservation")
 				return
 			}
@@ -366,7 +365,7 @@ func readFleets(raw json.RawMessage,base sim.Config) ([]fleetOption,error) {
 	allowedFields:=map[string]bool{"name":true,"replica_hourly_cost_microusd":true,"prefill_hourly_cost_microusd":true,"decode_hourly_cost_microusd":true,"overrides":true}
 	allowedOverrides:=map[string]bool{
 		"replicas":true,"prefill_replicas":true,"batch_size":true,"cache_blocks_per_replica":true,
-		"active_kv_tokens_per_replica":true,"kv_bypass_limit":true,"prefill_tokens_per_step":true,
+		"active_kv_tokens_per_replica":true,"prefill_active_kv_tokens_per_replica":true,"decode_active_kv_tokens_per_replica":true,"kv_bypass_limit":true,"prefill_tokens_per_step":true,
 		"prefill_tokens_per_second":true,"step_overhead_us":true,"decode_step_us":true,
 		"fabric_mib_per_second":true,"fabric_latency_us":true,
 	}

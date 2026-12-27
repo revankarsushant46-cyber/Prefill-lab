@@ -99,7 +99,7 @@
     </div>
     <div id="view-configure" class="workflow-view" hidden>
           <section class="panel fleet-panel">
-      <div class="section-head"><div><h2>Fleet alternatives</h2><p>Use the same trace and SLOs for each option. Prices are illustrative editable assumptions; split pools can use different rates.</p></div><span class="badge neutral">3 alternatives</span></div>
+      <div class="section-head"><div><h2>Fleet alternatives</h2><p>Use the same trace and SLOs for each option. Prices are illustrative editable assumptions. Split pools can override rates and active KV token limits independently (0 inherits the shared limit).</p></div><span class="badge neutral">3 alternatives</span></div>
       <div class="fleet-list" id="fleet-list"></div>
       <details class="advanced-config"><summary><div><strong>Model timing and service objectives</strong><small>Prefill, decode and TTFT / E2E / TPOT thresholds</small></div><svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></summary><div class="model-strip">
         <div><label for="prefill-rate">Prefill tokens/s</label><input id="prefill-rate" type="number" min="1" max="1000000000" value="24000"></div>
