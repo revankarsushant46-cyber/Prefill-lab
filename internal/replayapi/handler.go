@@ -115,6 +115,7 @@ type sweepResponse struct {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if workbench(w,r){return}
 	if r.URL.Path == "/healthz" && r.Method == http.MethodGet && r.URL.RawQuery == "" {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		return

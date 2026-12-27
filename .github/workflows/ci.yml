@@ -28,3 +28,25 @@ jobs:
       - run: go run ./cmd/prefill-lab -requests 128 -policies balanced -splits 0,2 -format table
       - if: runner.os == 'Linux'
         run: go test -race ./...
+
+
+  browser-workbench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test internal/replayapi/web/trace.test.mjs
+      - run: go build -o "$RUNNER_TEMP/prefill-api" ./cmd/prefill-api
+      - run: node scripts/workbench-browser.mjs "$RUNNER_TEMP/prefill-api" "$RUNNER_TEMP/prefill-workbench.png"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prefill-workbench-smoke
+          path: ${{ runner.temp }}/prefill-workbench.png
+          if-no-files-found: error

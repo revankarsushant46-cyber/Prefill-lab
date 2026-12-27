@@ -1,0 +1,254 @@
+import {MAX_BYTES, demoTrace, parseAndAnonymize, traceStats} from "/assets/trace.mjs";
+
+const $ = id => document.getElementById(id);
+const state = {trace:demoTrace(), scale:500000, report:null, fit:null, active:null, revision:0};
+const fleetDefaults = [
+  {name:"Nominal fleet",tag:"Colocated baseline",replicas:8,split:0,kv:32768,batch:24,cache:4096,price:2},
+  {name:"Capacity loss",tag:"Sustained unavailable replicas",replicas:6,split:0,kv:16384,batch:24,cache:4096,price:2},
+  {name:"Split serving",tag:"Prefill + decode pools",replicas:8,split:4,kv:32768,batch:24,cache:4096,price:2}
+];
+const numericFields = [
+  ["replicas","Replicas",1,16,1],["split","Prefill-only",0,15,1],
+  ["kv","Active KV tokens",0,1099511627776,1],["batch","Batch",1,128,1],
+  ["cache","Reusable blocks",0,8192,1],["price","USD / replica-hour",0.000001,100,0.01]
+];
+const fmt = n => Number(n).toLocaleString("en-US",{maximumFractionDigits:2});
+const ms = n => Number(n/1000).toLocaleString("en-US",{maximumFractionDigits:3})+" ms";
+const usd = n => n == null ? "N/A" : "$"+Number(n/1000000).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
+function element(tag,text,className) {const el=document.createElement(tag);if(text!=null)el.textContent=text;if(className)el.className=className;return el}
+function status(text,kind="") {$("status").textContent=text;$("status").className="status-message"+(kind?" "+kind:"")}
+function dirty() {
+  state.revision++;
+  if (state.report && !state.active) status("Inputs changed. The chart and export still belong to the previous completed experiment.");
+}
+function setBusy(kind) {
+  $("run").disabled=!!kind;
+  $("fit").disabled=!!kind;
+  $("cancel").disabled=!kind;
+  $("run").lastChild.textContent=kind==="twin"?" Computing…":"Run experiment";
+}
+function renderDiagram(card,index) {
+  const con=card.querySelector(".fleet-diagram");
+  con.replaceChildren();
+  const count=Number($("fleet-"+index+"-replicas").value);
+  const split=Number($("fleet-"+index+"-split").value);
+  if(!Number.isInteger(count)||count<1||count>16||!Number.isInteger(split)||split<0||split>=count){
+    con.append(element("span","Check replica counts"));return;
+  }
+  con.setAttribute("aria-label",count+" configured replicas"+(split?", "+split+" prefill-only":" colocated"));
+  for(let i=0;i<count;i++) con.append(element("span",null,"node"+(i<split?" prefill":"")));
+  if(index===1 && count<Number($("fleet-0-replicas").value)){
+    const lost=Math.min(16-count,Number($("fleet-0-replicas").value)-count);
+    for(let i=0;i<lost;i++) con.append(element("span",null,"node down"));
+  }
+}
+function buildFleets() {
+  fleetDefaults.forEach((f,i)=>{
+    const card=element("div",null,"fleet");
+    const title=element("div",null,"fleet-heading");
+    const heading=element("h3",f.name);title.append(heading,element("span",i===0?"A":i===1?"B":"C"));card.append(title);
+    card.append(element("p",f.tag));
+    const diagram=element("div",null,"fleet-diagram");diagram.setAttribute("role","img");card.append(diagram);
+    const fields=element("div",null,"fleet-fields");
+    numericFields.forEach(([key,label,min,max,step])=>{
+      const field=element("div",null,"field"), id="fleet-"+i+"-"+key;
+      const l=element("label",label);l.htmlFor=id;
+      const input=element("input");Object.assign(input,{id,type:"number",min:String(min),max:String(max),step:String(step),value:String(f[key])});
+      input.addEventListener("input",()=>{renderDiagram(card,i);if(i===0){const other=$("fleet-list").children[1];if(other)renderDiagram(other,1)}dirty()});
+      field.append(l,input);fields.append(field);
+    });
+    card.append(fields);$("fleet-list").append(card);renderDiagram(card,i);
+  });
+}
+function showTrace(message) {
+  const s=traceStats(state.trace);
+  $("record-count").textContent=fmt(s.requests);
+  $("trace-span").textContent=ms(s.spanUS);
+  $("token-count").textContent=fmt(s.prompt)+" / "+fmt(s.output);
+  $("trace-status").textContent=message;
+  dirty();
+}
+function readNumber(id,minimum,maximum,integer=true) {
+  const input=$(id), value=Number(input.value);
+  if(input.value.trim()===""||!Number.isFinite(value)||(integer&&!Number.isSafeInteger(value))||value<minimum||value>maximum){
+    input.focus();
+    throw new Error("Check "+(input.labels?.[0]?.textContent||id)+".");
+  }
+  return value;
+}
+function payload() {
+  const policies=[...$("policies").querySelectorAll("input:checked")].map(p=>p.value);
+  if(!policies.length)throw new Error("Choose at least one routing policy.");
+  const conditions=[{name:"Normal arrivals",arrival_scale_ppm:1000000}];
+  if(state.scale!==1000000)conditions.push({name:fmt(1000000/state.scale)+"× arrival pressure",arrival_scale_ppm:state.scale});
+  const fleets=fleetDefaults.map((f,i)=>{
+    const val=(key,min,max,int=true)=>readNumber("fleet-"+i+"-"+key,min,max,int);
+    const replicas=val("replicas",1,16),split=val("split",0,15);
+    if(split>=replicas)throw new Error(f.name+" must leave at least one decode replica.");
+    return {name:f.name,replica_hourly_cost_microusd:Math.round(val("price",0.000001,100,false)*1000000),
+      overrides:{replicas,prefill_replicas:split,active_kv_tokens_per_replica:val("kv",0,1099511627776),
+        batch_size:val("batch",1,128),cache_blocks_per_replica:val("cache",0,8192)}};
+  });
+  const stats=traceStats(state.trace),count=policies.length*conditions.length*fleets.length;
+  if(count>32||(stats.prompt+stats.output)*count>1000000)
+    throw new Error("This workload and scenario count exceed the local service budget. Use fewer policies or a smaller trace.");
+  for(const f of fleets) if(f.overrides.active_kv_tokens_per_replica && state.trace.some(r=>r.prompt_tokens+r.output_tokens>f.overrides.active_kv_tokens_per_replica))
+    throw new Error(f.name+" cannot fit at least one whole request in its active KV reservation.");
+  const config={prefill_tokens_per_second:readNumber("prefill-rate",1,1000000000),
+    step_overhead_us:readNumber("overhead",0,1000000000),decode_step_us:readNumber("decode-step",1,1000000000),
+    ttft_target_us:readNumber("ttft-slo",1,1000000)*1000,e2e_target_us:readNumber("e2e-slo",1,1000000)*1000,
+    tpot_target_us:readNumber("tpot-slo",0,1000000000)};
+  return {trace:state.trace,config,conditions,fleets,policies};
+}
+async function api(path,body,kind) {
+  if(state.active)throw new Error("An experiment is already running.");
+  const token=$("token").value.trim();
+  if(token.length<32){$("token").focus();throw new Error("Enter your local API bearer token (32+ characters).")}
+  const controller=new AbortController();
+  state.active=controller;setBusy(kind);
+  try{
+    const response=await fetch(path,{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},
+      body:JSON.stringify(body),signal:controller.signal,cache:"no-store",credentials:"omit"});
+    let result;
+    try{result=await response.json()}catch{throw new Error("The local API returned an invalid response.")}
+    if(!response.ok){
+      if(response.status===401){$("connection-badge").textContent="Token rejected";$("connection-badge").className="badge"}
+      throw new Error(result.detail||"Local API request failed ("+response.status+").");
+    }
+    $("connection-badge").textContent="Authenticated";$("connection-badge").className="badge connected";
+    return result;
+  }finally{if(state.active===controller){state.active=null;setBusy(null)}}
+}
+const svgNS="http://www.w3.org/2000/svg";
+function svg(tag,attrs,text){
+  const el=document.createElementNS(svgNS,tag);
+  Object.entries(attrs).forEach(([k,v])=>el.setAttribute(k,String(v)));
+  if(text!=null)el.textContent=text;
+  return el;
+}
+function chart(condition){
+  const chart=svg("svg",{viewBox:"0 0 760 268",role:"img","aria-label":"Modeled cost per SLO-compliant request against p95 time to first token"});
+  chart.classList.add("chart");
+  const points=condition.scenarios.filter(s=>s.eligible&&s.modeled_cost_per_slo_request_microusd_ceil!=null);
+  if(!points.length){
+    chart.append(svg("text",{x:380,y:130,"text-anchor":"middle",class:"axis-label"},"No SLO-compliant plans in this condition"));
+    return chart;
+  }
+  const xMax=Math.max(1,...points.map(s=>s.modeled_cost_per_slo_request_microusd_ceil))*1.15;
+  const yMax=Math.max(1,...points.map(s=>s.result.ttft.p95_us))*1.16;
+  const x0=86,x1=734,y0=214,y1=24;
+  const mapX=n=>x0+(x1-x0)*n/xMax;
+  const mapY=n=>y0-(y0-y1)*n/yMax;
+  for(let i=0;i<=4;i++){
+    const x=x0+(x1-x0)*i/4,y=y0-(y0-y1)*i/4;
+    chart.append(svg("path",{d:"M"+x0+" "+y+"H"+x1,class:"gridline",fill:"none"}));
+    chart.append(svg("text",{x:x0-7,y:y+3,"text-anchor":"end",class:"tick"},Number((yMax*i/4000)).toFixed(1)));
+    chart.append(svg("text",{x,y:y0+19,"text-anchor":"middle",class:"tick"},usd(xMax*i/4)));
+  }
+  chart.append(svg("path",{d:"M"+x0+" "+y1+"V"+y0+"H"+x1,fill:"none",class:"axis"}));
+  chart.append(svg("text",{x:(x0+x1)/2,y:252,"text-anchor":"middle",class:"axis-label"},"Modeled USD per SLO-compliant request (rounded upward)"));
+  chart.append(svg("text",{x:16,y:118,transform:"rotate(-90 16 118)","text-anchor":"middle",class:"axis-label"},"p95 TTFT (ms)"));
+  const grouped=new Map();
+  for(const s of points){
+    const key=s.modeled_cost_per_slo_request_microusd_ceil+"/"+s.result.ttft.p95_us;
+    if(!grouped.has(key))grouped.set(key,[]);
+    grouped.get(key).push(s);
+  }
+  for(const group of grouped.values()){
+    const s=group[0],x=mapX(s.modeled_cost_per_slo_request_microusd_ceil),y=mapY(s.result.ttft.p95_us);
+    const p=svg("circle",{cx:x,cy:y,r:5,class:group.some(p=>p.pareto)?"frontier":"dot"});
+    p.append(svg("title",{},group.map(p=>"#"+p.id+" "+p.fleet+" "+p.result.policy).join(", ")));chart.append(p);
+    chart.append(svg("text",{x:x>660?x-8:x+8,y:y-7,"text-anchor":x>660?"end":"start",class:"point-label"},group.map(p=>"#"+p.id).join(", ")));
+  }
+  return chart;
+}
+function renderCondition(i){
+  const condition=state.report.conditions[i];
+  [...$("conditions").children].forEach((b,j)=>b.setAttribute("aria-pressed",String(i===j)));
+  const body=$("result-body");body.replaceChildren(chart(condition));
+  const summary=element("p","Blue: cost/SLO Pareto frontier. Gray: other eligible plans. Overlapping points are grouped; the table includes every plan, including those meeting no SLO.", "chart-note");
+  body.append(summary);
+  const table=element("table");table.setAttribute("aria-label",condition.condition.name+" simulated results");
+  const head=element("thead"),hr=element("tr");
+  ["Fleet · policy","p95 TTFT","p95 completion","SLO met","Modeled $/SLO","Decision"].forEach(l=>{const th=element("th",l);th.scope="col";hr.append(th)});head.append(hr);table.append(head);
+  const tbody=element("tbody");
+  for(const s of condition.scenarios){
+    const row=element("tr",null,s.pareto?"frontier-row":"");
+    const values=["#"+s.id+" "+s.fleet+" · "+s.result.policy,ms(s.result.ttft.p95_us),ms(s.result.end_to_end.p95_us),fmt(s.result.slo_met_pct)+"%",usd(s.modeled_cost_per_slo_request_microusd_ceil),
+      s.pareto?"Frontier":!s.eligible?"No SLO met":"Dominated by #"+s.dominated_by];
+    values.forEach((v,j)=>row.append(element("td",v,j===5?(s.pareto?"good":!s.eligible?"bad":""):"")));
+    tbody.append(row);
+  }
+  table.append(tbody);const wrap=element("div",null,"table-wrap");wrap.append(table);body.append(wrap);
+  $("fingerprint").textContent="Source replay SHA-256: "+state.report.source_replay_sha256+" · Condition: "+condition.replay_input_sha256;
+}
+function showReport(report) {
+  if(report.kind!=="infrastructure_twin"||!Array.isArray(report.conditions)||!report.conditions.length)
+    throw new Error("Unexpected twin report schema.");
+  state.report=report;
+  $("conditions").replaceChildren();
+  report.conditions.forEach((c,i)=>{
+    const b=element("button",c.condition.name);b.type="button";b.addEventListener("click",()=>renderCondition(i));$("conditions").append(b);
+  });
+  renderCondition(0);$("download").disabled=false;
+}
+buildFleets();
+showTrace("Synthetic demo: no customer data.");
+$("demo").addEventListener("click",()=>{state.trace=demoTrace();showTrace("Synthetic demo restored. No customer data.")});
+$("trace-file").addEventListener("change",async e=>{
+  const file=e.target.files[0];if(!file)return;
+  try{
+    if(file.size>MAX_BYTES)throw new Error("Choose a JSONL file no larger than 2 MiB.");
+    const text=new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer());
+    const trace=parseAndAnonymize(text);
+    state.trace=trace;showTrace("Imported and anonymized locally. "+fmt(trace.length)+" records ready.");
+  }catch(err){status(err.message,"error")}
+  finally{e.target.value=""}
+});
+document.querySelectorAll("[data-scale]").forEach(b=>b.addEventListener("click",()=>{
+  state.scale=Number(b.dataset.scale);
+  document.querySelectorAll("[data-scale]").forEach(other=>other.setAttribute("aria-pressed",String(other===b)));
+  $("pressure-hint").textContent=state.scale===1000000?"Only unmodified arrivals.":"Arrival spacing compressed; request mix unchanged.";
+  dirty();
+}));
+$("policies").addEventListener("change",dirty);
+document.querySelectorAll(".model-strip input").forEach(el=>el.addEventListener("input",dirty));
+$("token").addEventListener("input",()=>{$("connection-badge").textContent=$("token").value?"Token supplied":"Token needed";$("connection-badge").className="badge"});
+$("run").addEventListener("click",async()=>{
+  try{
+    const req=payload(), revision=state.revision;
+    status("Computing deterministic replays. No partial report will replace the last result.");
+    const out=await api("/v1/twin",req,"twin");showReport(out);
+    const n=out.conditions.reduce((s,c)=>s+c.scenarios.length,0);
+    status(n+" scenarios completed. These results are virtual-clock estimates."+(revision!==state.revision?" Inputs changed during the run; this is the earlier experiment.":""),"done");
+  }catch(err){status(err.name==="AbortError"?"Run cancelled. Previous report remains available.":err.message,err.name==="AbortError"?"":"error")}
+});
+$("cancel").addEventListener("click",()=>state.active?.abort());
+$("download").addEventListener("click",()=>{
+  if(!state.report)return;
+  const url=URL.createObjectURL(new Blob([JSON.stringify(state.report,null,2)+"\n"],{type:"application/json"}));
+  const a=element("a");a.href=url;a.download="prefill-twin-"+state.report.source_replay_sha256.slice(0,12)+".json";a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+$("fit").addEventListener("click",async()=>{
+  try{
+    state.fit=null;$("apply-fit").disabled=true;
+    const prefill=$("prefill-samples").value.trim().split(/\r?\n/).filter(Boolean).map(line=>{
+      const parts=line.split(",").map(s=>s.trim());if(parts.length!==2||parts.some(p=>!p||!Number.isSafeInteger(Number(p))||Number(p)<1))throw new Error("Enter one positive tokens,elapsed pair per line.");
+      return {tokens:Number(parts[0]),elapsed_us:Number(parts[1])};
+    });
+    const decode=$("decode-samples").value.split(",").map(s=>s.trim());
+    if(prefill.length<2||decode.some(p=>!p||!Number.isSafeInteger(Number(p))||Number(p)<1))throw new Error("Supply at least two prefill observations and one decode duration.");
+    const out=await api("/v1/calibrate",{prefill,decode_elapsed_us:decode.map(Number)},"calibration");
+    state.fit=out;$("apply-fit").disabled=false;
+    $("calibration-result").textContent=fmt(out.prefill_tokens_per_second)+" tokens/s · "+out.step_overhead_us+" µs overhead · "+out.decode_step_us+" µs decode. Max residual: "+out.prefill_residual.max_absolute_us+" µs prefill / "+out.decode_residual.max_absolute_us+" µs decode. Fits supplied data only.";
+  }catch(err){$("calibration-result").textContent=err.name==="AbortError"?"Calibration cancelled.":err.message}
+});
+$("apply-fit").addEventListener("click",()=>{
+  if(!state.fit)return;
+  $("prefill-rate").value=state.fit.prefill_tokens_per_second;
+  $("overhead").value=state.fit.step_overhead_us;
+  $("decode-step").value=state.fit.decode_step_us;
+  $("calibration-result").textContent+=" Timing parameters applied to the base model.";
+  dirty();
+});

@@ -2,7 +2,7 @@
 
 # Prefill Lab
 
-**Explore LLM inference routing before you rent the GPUs.**
+**An infrastructure digital twin for LLM inference routing.**
 
 A deterministic discrete-event simulator for prefix caching, scheduling, KV memory pressure, colocated and split serving, and latency/goodput tradeoffs.
 
@@ -10,7 +10,7 @@ A deterministic discrete-event simulator for prefix caching, scheduling, KV memo
 ![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)
 ![Model](https://img.shields.io/badge/model-virtual%20clock-475569)
 
-[Quick start](#quick-start) · [Replay API](#local-replay-api) · [Configuration sweeps](#search-configuration-tradeoffs) · [Architecture](#system-design) · [Tests](#verify)
+[Workbench](#visual-workbench) · [Quick start](#quick-start) · [Replay API](#local-replay-api) · [Configuration sweeps](#search-configuration-tradeoffs) · [Architecture](#system-design) · [Tests](#verify)
 
 </div>
 
@@ -49,6 +49,34 @@ go run ./cmd/prefill-lab -trace examples/traffic.jsonl -fingerprint -format json
 The CLI uses an in-memory virtual clock and starts each replay with empty
 caches. No GPU, model credentials, external provider, or database is
 required. [Inference Gateway API](https://github.com/kubernetes-sigs/gateway-api-inference-extension) · [NVIDIA Dynamo router design](https://docs.nvidia.com/dynamo/latest/knowledge-base/modular-components/router/router-design)
+
+## Visual workbench
+
+Start the local authenticated service (instructions below), then open
+**http://127.0.0.1:8080/** in a browser. The workbench is compiled into the
+Go binary and needs no external JavaScript, fonts or provider accounts.
+
+1. Enter your local API bearer token; it is held only in the page.
+2. Use the synthetic demo or import metadata-only JSONL. The browser
+   replaces tenant strings and prefix IDs with local pseudonyms before
+   submitting the request, preserving their equality and prefix order.
+   It keeps timestamps and token counts: these may still be sensitive.
+   Import supports exact safe-integer prefix IDs and the default 16-token
+   block size; use the raw CLI/API for larger uint64 IDs or other block sizes.
+3. Edit nominal, sustained-capacity-loss and split-serving fleets, price
+   assumptions, traffic pressure and model/SLO settings. The calibration
+   panel fits operator-supplied isolated-step observations and shows
+   residuals before optionally applying them.
+4. Run the actual local simulator, switch among condition-specific
+   cost–latency charts, inspect the decision table and export the versioned
+   report. Cancellation does not replace a previous complete report.
+
+The embedded UI has no shared login, database, cloud deployment or global
+user identity. It is a trusted local engineering workbench; use authorized
+metadata only. CI checks the Go API, local anonymization parser, and a
+real headless Chrome run with synthetic data, including desktop and mobile
+layout overflow, uploaded trace pseudonyms, calibration and actual report
+rendering. The browser job also attaches a rendered demo screenshot.
 
 ## Local replay API
 
