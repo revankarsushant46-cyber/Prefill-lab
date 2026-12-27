@@ -96,6 +96,7 @@ Invoke-RestMethod -Uri http://127.0.0.1:8080/v1/replay -Method Post `
 | --- | --- |
 | `GET /healthz` | Minimal liveness, no credentials or config disclosed |
 | `POST /v1/replay` | Authenticated JSON object: `trace` (array of the same records accepted by JSONL), optional `config` (numeric overrides of the CLI defaults), `policies` (1–4 distinct names, defaults to all four), optional `expected_replay_sha256` |
+| `POST /v1/sweep` | Same authenticated input and a required `configurations` list of bounded numeric overrides; returns exact Pareto frontier with witnesses |
 | Successful replay | Schema version 1, effective config, virtual-clock model label, normalized replay SHA-256, and complete ordered results |
 | Rejected replay | JSON `error` and `detail`; no partial metrics |
 
@@ -104,7 +105,7 @@ latency of 15 µs for each policy with identical ten-token peak reservations.
 It is a deterministic virtual-clock regression, **not GPU performance**.
 
 The service bounds each body to 2 MiB, 1,024 trace records, 65,536 prefix
-entries and one million combined prompt/output tokens across policies. It
+entries and one million combined prompt/output tokens across every policy/configuration scenario. It
 caps a scenario to 16 replicas, batch size 128 and 8,192 reusable cache
 blocks per replica. It rejects excess concurrency with HTTP 429 instead
 of queueing unbounded work (default two active requests; `-concurrent`
@@ -118,6 +119,37 @@ out-of-range experiment, 429 busy, 504 cancelled/deadline. Results are
 noncacheable and don't include source records. The CLI and API share one
 versioned normalized fingerprint implementation. Separate replays cannot
 share cache or request state.
+
+### Compare configurations through the API
+
+Try the [two-configuration sweep fixture](examples/sweep-api.json), which
+uses the same two requests and model constants as the replay fixture.
+
+```sh
+curl -fsS http://127.0.0.1:8080/v1/sweep \
+  -H "Authorization: Bearer $PREFILL_LAB_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @examples/sweep-api.json
+```
+
+The JSON has the same `trace`, `config`, optional `policies` and fingerprint
+gate as `/v1/replay`, plus `configurations`: an ordered array of up to eight
+distinct effective configurations. Each overrides only `batch_size`,
+`prefill_tokens_per_step`, `kv_bypass_limit` and/or `prefill_replicas`
+from the base configuration. This keeps the underlying workload, block
+size, SLO and compute constants identical. There are at most 32
+configuration-policy scenarios; the one-million-token-work limit counts
+all of them. A single admission slot and deadline cover the entire sweep;
+all scenarios run sequentially from empty caches on one immutable trace.
+A failed or cancelled scenario produces no partial frontier.
+
+The versioned result contains ordered `scenarios` with effective configs and
+metrics, `pareto_objectives`, `frontier_ids` and a deterministic `dominated_by`
+witness for dominated scenarios. The CLI and API share the same exact
+integer-ratio Pareto implementation. The analytic fixture verifies 22 µs
+versus 15 µs simulated p95 completion; the two batch-size-two policy
+scenarios tie and both remain on the frontier. The actual entrypoint
+parity test compares all scenarios, objectives, witnesses and the fingerprint.
 
 **Deployment boundary.** This implementation is for trusted loopback
 clients. It does not implement TLS, public identity/organizations, per-user

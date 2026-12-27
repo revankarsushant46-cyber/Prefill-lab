@@ -51,3 +51,41 @@ func TestCLIAndAPINormalizedTraceParity(t *testing.T) {
 		t.Fatalf("entrypoint mismatch: CLI %+v, API %+v", cli, api)
 	}
 }
+
+func TestCLIAndAPISweepParity(t *testing.T) {
+	var stdout bytes.Buffer
+	args := []string{
+		"-trace", "../../examples/kv-capacity.jsonl", "-replicas", "1", "-sweep-batches", "1,2",
+		"-prefill-budget", "8", "-prefill-rate", "1000000", "-step-overhead-us", "1",
+		"-decode-step-us", "5", "-cache-blocks", "0", "-policies", "round-robin,balanced", "-format", "json",
+	}
+	if err := run(context.Background(), args, &stdout, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var cli sweepReport
+	if err := json.Unmarshal(stdout.Bytes(), &cli); err != nil {
+		t.Fatal(err)
+	}
+	const token = "test-only-nonsecret-api-token-000001"
+	h, err := replayapi.New(token, 1, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := `{"arrival_us":0,"tenant":"demo","prefix_blocks":[],"prompt_tokens":4,"output_tokens":1}`
+	payload := `{"trace":[`+row+","+row+`],"config":{"replicas":1,"prefill_tokens_per_step":8,"prefill_tokens_per_second":1000000,"step_overhead_us":1,"decode_step_us":5,"cache_blocks_per_replica":0},"configurations":[{"batch_size":1},{"batch_size":2}],"policies":["round-robin","balanced"],"expected_replay_sha256":"`+cli.TraceSHA256+`"}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/sweep", strings.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var api sweepReport
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &api) != nil {
+		t.Fatalf("HTTP sweep parity failed: %d %s", rec.Code, rec.Body)
+	}
+	if api.Kind != cli.Kind || api.TraceSHA256 != cli.TraceSHA256 ||
+		!reflect.DeepEqual(api.Scenarios, cli.Scenarios) ||
+		!reflect.DeepEqual(api.Objectives, cli.Objectives) ||
+		!reflect.DeepEqual(api.Frontier, cli.Frontier) {
+		t.Fatalf("sweep entrypoint mismatch: CLI %+v, API %+v", cli, api)
+	}
+}

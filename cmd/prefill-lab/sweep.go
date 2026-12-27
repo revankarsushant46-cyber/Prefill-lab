@@ -5,13 +5,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math/bits"
 	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"prefill-lab/internal/experiment"
 	"prefill-lab/internal/sim"
 	"prefill-lab/internal/workload"
 )
@@ -129,13 +129,7 @@ func (g sweepGrid) validateWorkload(requests int) error {
 	return nil
 }
 
-type sweepScenario struct {
-	ID          int        `json:"id"`
-	Config      sim.Config `json:"config"`
-	Result      sim.Result `json:"result"`
-	Pareto      bool       `json:"pareto"`
-	DominatedBy int        `json:"dominated_by,omitempty"`
-}
+type sweepScenario = experiment.Scenario
 
 type sweepReport struct {
 	SchemaVersion int                 `json:"schema_version"`
@@ -174,7 +168,6 @@ func runSweep(ctx context.Context, grid sweepGrid, base report, requests []sim.R
 		Synthetic: base.Synthetic, TraceSHA256: base.TraceSHA256,
 		HashScope: base.HashScope,
 		Parallel: base.Parallel, Scenarios: make([]sweepScenario, 0, grid.count),
-		Objectives: []string{"min:p95_ttft_us", "min:p95_end_to_end_us", "max:slo_requests_per_second"},
 	}
 	started := time.Now()
 	for _, config := range grid.configs {
@@ -190,63 +183,14 @@ func runSweep(ctx context.Context, grid sweepGrid, base report, requests []sim.R
 		}
 	}
 	r.ReplaySeconds = time.Since(started).Seconds()
-	if r.Scenarios[0].Result.TokenSpacing != nil {
-		r.Objectives = append(r.Objectives, "min:p95_tpot_us")
-	}
+	r.Objectives = experiment.Objectives(r.Scenarios)
 	r.Frontier = paretoFrontier(r.Scenarios)
 	return r, ctx.Err()
 }
 
-// Compare SLO counts / simulated times exactly. Cross products can exceed
-// signed 64-bit integers; two uint64 words preserve the rational ordering.
-func compareGoodput(a, b sim.Result) int {
-	ah, al := bits.Mul64(uint64(a.SLOMet), uint64(b.SimulatedUS))
-	bh, bl := bits.Mul64(uint64(b.SLOMet), uint64(a.SimulatedUS))
-	if ah < bh || ah == bh && al < bl {
-		return -1
-	}
-	if ah > bh || ah == bh && al > bl {
-		return 1
-	}
-	return 0
-}
-
-// All scenarios replay the same requests and hence have the same TPOT
-// eligibility. Equal objectives do not dominate: retain equivalent choices.
-func dominates(a, b sim.Result) bool {
-	goodput := compareGoodput(a, b)
-	if a.TTFT.P95 > b.TTFT.P95 || a.EndToEnd.P95 > b.EndToEnd.P95 || goodput < 0 {
-		return false
-	}
-	strict := a.TTFT.P95 < b.TTFT.P95 || a.EndToEnd.P95 < b.EndToEnd.P95 || goodput > 0
-	if a.TokenSpacing != nil && b.TokenSpacing != nil {
-		if a.TokenSpacing.TPOT.P95 > b.TokenSpacing.TPOT.P95 {
-			return false
-		}
-		strict = strict || a.TokenSpacing.TPOT.P95 < b.TokenSpacing.TPOT.P95
-	}
-	return strict
-}
-
-// The grid is bounded to 64 scenarios. A transparent O(n²) scan emits the
-// first dominating witness in requested grid order; no ranking weights.
-func paretoFrontier(scenarios []sweepScenario) []int {
-	frontier := make([]int, 0, len(scenarios))
-	for i := range scenarios {
-		scenarios[i].DominatedBy = 0
-		for j := range scenarios {
-			if i != j && dominates(scenarios[j].Result, scenarios[i].Result) {
-				scenarios[i].DominatedBy = scenarios[j].ID
-				break
-			}
-		}
-		scenarios[i].Pareto = scenarios[i].DominatedBy == 0
-		if scenarios[i].Pareto {
-			frontier = append(frontier, scenarios[i].ID)
-		}
-	}
-	return frontier
-}
+func compareGoodput(a, b sim.Result) int { return experiment.CompareGoodput(a, b) }
+func dominates(a, b sim.Result) bool { return experiment.Dominates(a, b) }
+func paretoFrontier(scenarios []sweepScenario) []int { return experiment.ParetoFrontier(scenarios) }
 
 func printSweep(out io.Writer, r sweepReport) error {
 	if _, err := fmt.Fprintf(out, "Configuration sweep: %d scenarios, %d Pareto choices; virtual-clock model, not GPU measurements\nReplay input SHA-256: %s\nObjectives: %s\n\n",

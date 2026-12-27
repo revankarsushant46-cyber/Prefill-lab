@@ -164,3 +164,63 @@ func TestMethodAndCredentialValidation(t *testing.T) {
 		}
 	}
 }
+
+func sweepRequest(body string) *http.Request {
+	r := request(body)
+	r.URL.Path = "/v1/sweep"
+	return r
+}
+
+func TestSweepFrontierAndLimits(t *testing.T) {
+	h := makeHandler(t)
+	input := strings.TrimSuffix(fixture, "}") + `,"configurations":[{"batch_size":1},{"batch_size":2}]}`
+	w := call(h, sweepRequest(input))
+	if w.Code != http.StatusOK {
+		t.Fatalf("sweep: %d %s", w.Code, w.Body)
+	}
+	var got sweepResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Kind != "configuration_sweep" || got.Model != "virtual_clock_simulation" ||
+		len(got.Fingerprint) != 64 || len(got.Scenarios) != 4 || len(got.Frontier) != 2 ||
+		got.Frontier[0] != 3 || got.Frontier[1] != 4 || len(got.Objectives) != 3 {
+		t.Fatalf("unexpected sweep: %+v", got)
+	}
+	if got.Scenarios[0].Result.EndToEnd.P95 != 22 ||
+		got.Scenarios[2].Result.EndToEnd.P95 != 15 ||
+		got.Scenarios[0].DominatedBy != 3 || got.Scenarios[1].DominatedBy != 3 {
+		t.Fatalf("incorrect analytic frontier: %+v", got.Scenarios)
+	}
+	if got.Scenarios[0].Config.BatchSize != 1 || got.Scenarios[1].Result.Policy != "balanced" ||
+		got.Scenarios[2].Config.BatchSize != 2 || got.Scenarios[2].Result.Policy != "round-robin" {
+		t.Fatal("configuration or policy order changed")
+	}
+	bad := func(configurations string) string {
+		return strings.TrimSuffix(fixture, "}") + `,"configurations":` + configurations + "}"
+	}
+	code(t, call(h, sweepRequest(fixture)), 422, "invalid_configurations")
+	code(t, call(h, sweepRequest(bad("[]"))), 422, "invalid_configurations")
+	code(t, call(h, sweepRequest(bad(`[{"block_tokens":4}]`))), 422, "invalid_configurations")
+	code(t, call(h, sweepRequest(bad(`[{"batch_size":null}]`))), 422, "invalid_configurations")
+	code(t, call(h, sweepRequest(bad(`[{"batch_size":129}]`))), 422, "invalid_configurations")
+	code(t, call(h, sweepRequest(bad(`[{},{"batch_size":2}]`))), 422, "duplicate_configuration")
+	code(t, call(h, sweepRequest(bad(`[{"batch_size":1},{"batch_size":2},{"batch_size":3},{"batch_size":4},{"batch_size":5},{"batch_size":6},{"batch_size":7},{"batch_size":8},{"batch_size":9}]`))), 422, "sweep_limit")
+	work := `{"trace":[`+strings.Replace(row,`"prompt_tokens":4`,`"prompt_tokens":60000`,1)+`],"configurations":[{"batch_size":1},{"batch_size":2},{"batch_size":3},{"batch_size":4},{"batch_size":5}]}`
+	code(t, call(h, sweepRequest(work)), 422, "work_limit")
+	// Replay endpoint does not silently accept or discard sweep options.
+	code(t, call(h, request(input)), 422, "invalid_request")
+	mismatch := strings.TrimSuffix(input, "}") + `,"expected_replay_sha256":"` + strings.Repeat("0", 64) + `"}`
+	code(t, call(h, sweepRequest(mismatch)), 409, "fingerprint_mismatch")
+	h.slots <- struct{}{}
+	code(t, call(h, sweepRequest(input)), 429, "busy")
+	// Replay and sweep share the very same concurrency budget.
+	code(t, call(h, request(fixture)), 429, "busy")
+	<-h.slots
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	code(t, call(h, sweepRequest(input).WithContext(ctx)), 504, "replay_cancelled")
+	if len(h.slots) != 0 {
+		t.Fatal("sweep rejection leaked admission slot")
+	}
+}
