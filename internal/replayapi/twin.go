@@ -27,6 +27,9 @@ const (
 type trafficCondition struct {
 	Name string `json:"name"`
 	ArrivalScalePPM int64 `json:"arrival_scale_ppm"`
+	PrefillRateScalePPM int64 `json:"prefill_rate_scale_ppm,omitempty"`
+	DecodeStepScalePPM int64 `json:"decode_step_scale_ppm,omitempty"`
+	FabricRateScalePPM int64 `json:"fabric_rate_scale_ppm,omitempty"`
 }
 
 type burstWindow struct {
@@ -46,6 +49,7 @@ type twinScenario struct {
 	ID int `json:"id"`
 	Fleet string `json:"fleet"`
 	Config sim.Config `json:"config"`
+	FleetConfig *sim.Config `json:"fleet_config,omitempty"`
 	HourlyMicrousd int64 `json:"replica_hourly_cost_microusd,omitempty"`
 	PrefillHourlyMicrousd int64 `json:"prefill_hourly_cost_microusd,omitempty"`
 	DecodeHourlyMicrousd int64 `json:"decode_hourly_cost_microusd,omitempty"`
@@ -128,6 +132,21 @@ func serveTwin(ctx context.Context, w http.ResponseWriter, body []byte) {
 			}
 		}
 	}
+	// Validate all effective timings before starting any scenario. A valid
+	// nominal configuration may become invalid after scaling (e.g. a
+	// one-token/s rate below the supported minimum, or decode overflow).
+	effective := make([][]sim.Config,len(conditions))
+	for ci,c:=range conditions{
+		effective[ci]=make([]sim.Config,len(fleets))
+		for fi,f:=range fleets{
+			cfg,err:=conditionConfig(f.Config,c)
+			if err!=nil{
+				reject("infeasible_condition","a condition scales fleet timings outside supported model bounds")
+				return
+			}
+			effective[ci][fi]=cfg
+		}
+	}
 	source, err := workload.ReplayFingerprint(ctx, req.Config.BlockTokens, req.Trace)
 	if err != nil { cancelled(); return }
 	if req.Expected != "" && source != req.Expected {
@@ -149,7 +168,7 @@ func serveTwin(ctx context.Context, w http.ResponseWriter, body []byte) {
 	}
 	for _, r := range req.Trace { if r.Output>1 { out.Objectives=append(out.Objectives,"min:p95_tpot_us"); break } }
 	id := 0
-	for _, condition := range conditions {
+	for ci, condition := range conditions {
 		var trace []sim.Request
 		var membership []sim.ArrivalPhase
 		var transformed *burstWindow
@@ -159,13 +178,14 @@ func serveTwin(ctx context.Context, w http.ResponseWriter, body []byte) {
 		hash, err := workload.ReplayFingerprint(ctx,req.Config.BlockTokens,trace)
 		if err != nil { cancelled(); return }
 		report := twinCondition{Condition:condition,Fingerprint:hash,Window:transformed,Scenarios:make([]twinScenario,0,len(fleets)*len(req.Policies))}
-		for _, fleet := range fleets {
+		for fi, fleet := range fleets {
+			cfg:=effective[ci][fi]
 			for _, policy := range req.Policies {
 				var result sim.Result
 				var phases *sim.PhaseMetrics
-				if transformed==nil { result,err=sim.Replay(ctx,fleet.Config,trace,policy) } else {
+				if transformed==nil { result,err=sim.Replay(ctx,cfg,trace,policy) } else {
 					var measured sim.PhaseMetrics
-					result,measured,err=sim.ReplayWithPhases(ctx,fleet.Config,trace,policy,membership,trace[0].At+transformed.EndUS)
+					result,measured,err=sim.ReplayWithPhases(ctx,cfg,trace,policy,membership,trace[0].At+transformed.EndUS)
 					if err==nil { phases=&measured }
 				}
 				if err != nil {
@@ -173,7 +193,8 @@ func serveTwin(ctx context.Context, w http.ResponseWriter, body []byte) {
 					return
 				}
 				id++
-				s := twinScenario{ID:id,Fleet:fleet.Name,Config:fleet.Config,HourlyMicrousd:fleet.HourlyMicrousd,PrefillHourlyMicrousd:fleet.PrefillHourlyMicrousd,DecodeHourlyMicrousd:fleet.DecodeHourlyMicrousd,Result:result,Eligible:result.SLOMet>0,Phases:phases}
+				s := twinScenario{ID:id,Fleet:fleet.Name,Config:cfg,HourlyMicrousd:fleet.HourlyMicrousd,PrefillHourlyMicrousd:fleet.PrefillHourlyMicrousd,DecodeHourlyMicrousd:fleet.DecodeHourlyMicrousd,Result:result,Eligible:result.SLOMet>0,Phases:phases}
+				if condition.timingStress(){ nominal:=fleet.Config;s.FleetConfig=&nominal }
 				if !fillCosts(&s) {
 					fail(w,http.StatusInternalServerError,"cost_overflow","modeled cost exceeds supported integer range")
 					return
@@ -270,23 +291,72 @@ func rawList(raw json.RawMessage, maximum int) ([]json.RawMessage,error) {
 	return out,nil
 }
 
+// Optional timing factors use canonical zero for the unchanged case in
+// returned JSON. A supplied zero is invalid; explicit neutral factors
+// normalize to the omitted representation.
+func timingFactor(ppm int64)int64{
+	if ppm==0{return partsPerMillion}
+	return ppm
+}
+func(c trafficCondition)timingStress()bool{
+	return timingFactor(c.PrefillRateScalePPM)!=partsPerMillion||timingFactor(c.DecodeStepScalePPM)!=partsPerMillion||timingFactor(c.FabricRateScalePPM)!=partsPerMillion
+}
+func(c trafficCondition)key()[4]int64{
+	return [4]int64{c.ArrivalScalePPM,timingFactor(c.PrefillRateScalePPM),timingFactor(c.DecodeStepScalePPM),timingFactor(c.FabricRateScalePPM)}
+}
+
+// Slowdown is an operator-declared deterministic counterfactual, not a
+// random uncertainty model. Keep fleet topology, costs, cache and SLOs
+// unchanged. Floor throughput and ceil compute duration conservatively;
+// fabric throughput only applies to disaggregated serving. The nominal
+// bounds guarantee products fit int64 before validation.
+func conditionConfig(base sim.Config,c trafficCondition)(sim.Config,error){
+	cfg:=base
+	cfg.PrefillPerSecond=scaleSpan(base.PrefillPerSecond,timingFactor(c.PrefillRateScalePPM))
+	n:=base.DecodeStepUS*timingFactor(c.DecodeStepScalePPM)
+	cfg.DecodeStepUS=n/partsPerMillion
+	if n%partsPerMillion!=0{cfg.DecodeStepUS++}
+	if cfg.PrefillReplicas>0{
+		cfg.FabricMiBPerSec=scaleSpan(base.FabricMiBPerSec,timingFactor(c.FabricRateScalePPM))
+	}
+	return cfg,cfg.Validate()
+}
+
 func readConditions(raw json.RawMessage) ([]trafficCondition,error) {
 	items,err:=rawList(raw,maxTwinConditions)
 	if err!=nil { return nil,err }
 	out:=make([]trafficCondition,0,len(items))
 	names:=make(map[string]bool)
-	scales:=make(map[int64]bool)
+	keys:=make(map[[4]int64]bool)
 	for _,item:=range items {
-		fields,err:=strictObject(item,map[string]bool{"name":true,"arrival_scale_ppm":true})
+		fields,err:=strictObject(item,map[string]bool{
+			"name":true,"arrival_scale_ppm":true,
+			"prefill_rate_scale_ppm":true,"decode_step_scale_ppm":true,"fabric_rate_scale_ppm":true,
+		})
 		var c trafficCondition
-		if err!=nil||len(fields)!=2||json.Unmarshal(item,&c)!=nil||!label(c.Name)||c.ArrivalScalePPM<100_000||c.ArrivalScalePPM>partsPerMillion {
+		if err!=nil||fields["name"]==nil||fields["arrival_scale_ppm"]==nil||
+			json.Unmarshal(item,&c)!=nil||!label(c.Name)||c.ArrivalScalePPM<100_000||c.ArrivalScalePPM>partsPerMillion {
 			return nil,fmt.Errorf("condition requires name and arrival_scale_ppm between 100000 and 1000000")
 		}
-		if names[c.Name]||scales[c.ArrivalScalePPM] { return nil,fmt.Errorf("condition names and scales must be distinct") }
-		names[c.Name],scales[c.ArrivalScalePPM]=true,true
+		for _,factor:=range []struct{name string;value *int64;minimum,maximum int64}{
+			{"prefill_rate_scale_ppm",&c.PrefillRateScalePPM,100_000,partsPerMillion},
+			{"decode_step_scale_ppm",&c.DecodeStepScalePPM,partsPerMillion,5*partsPerMillion},
+			{"fabric_rate_scale_ppm",&c.FabricRateScalePPM,100_000,partsPerMillion},
+		}{
+			if fields[factor.name]==nil{continue}
+			if *factor.value<factor.minimum||*factor.value>factor.maximum{
+				return nil,fmt.Errorf("%s outside supported range %d–%d",factor.name,factor.minimum,factor.maximum)
+			}
+			if *factor.value==partsPerMillion{*factor.value=0}
+		}
+		key:=c.key()
+		if names[c.Name]||keys[key]{return nil,fmt.Errorf("condition names and effective factor combinations must be distinct")}
+		names[c.Name],keys[key]=true,true
 		out=append(out,c)
 	}
-	if !scales[partsPerMillion] { return nil,fmt.Errorf("include an unmodified baseline condition (1000000 ppm)") }
+	if !keys[[4]int64{partsPerMillion,partsPerMillion,partsPerMillion,partsPerMillion}]{
+		return nil,fmt.Errorf("include an unmodified baseline condition (all factors 1000000 ppm)")
+	}
 	return out,nil
 }
 

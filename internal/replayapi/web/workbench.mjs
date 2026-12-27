@@ -94,6 +94,12 @@ function payload() {
   if(!policies.length)throw new Error("Choose at least one routing policy.");
   const conditions=[{name:"Normal arrivals",arrival_scale_ppm:1000000}];
   if(state.scale!==1000000)conditions.push({name:fmt(1000000/state.scale)+"× arrival pressure",arrival_scale_ppm:state.scale});
+  if($("timing-stress").checked){
+    const prefill=readNumber("stress-prefill",10,100),decode=readNumber("stress-decode",100,500),fabric=readNumber("stress-fabric",10,100);
+    if(prefill===100&&decode===100&&fabric===100)throw new Error("Choose at least one slower timing factor or turn off timing stress.");
+    conditions.push({name:state.scale===1000000?"Timing stress":fmt(1000000/state.scale)+"× + timing stress",
+      arrival_scale_ppm:state.scale,prefill_rate_scale_ppm:prefill*10000,decode_step_scale_ppm:decode*10000,fabric_rate_scale_ppm:fabric*10000});
+  }
   const fleets=fleetDefaults.map((f,i)=>{
     const val=(key,min,max,int=true)=>readNumber("fleet-"+i+"-"+key,min,max,int);
     const replicas=val("replicas",1,16),split=val("split",0,15);
@@ -259,7 +265,13 @@ function chart(condition){
 function renderCondition(i){
   const condition=state.report.conditions[i];
   [...$("conditions").children].forEach((b,j)=>b.setAttribute("aria-pressed",String(i===j)));
-  const body=$("result-body");body.replaceChildren(chart(condition));
+  const body=$("result-body");body.replaceChildren();
+  const c=condition.condition;
+  const prefill=c.prefill_rate_scale_ppm??1000000,decode=c.decode_step_scale_ppm??1000000,fabric=c.fabric_rate_scale_ppm??1000000;
+  if(prefill!==1000000||decode!==1000000||fabric!==1000000){
+    body.append(element("p","Modeled timing stress: prefill "+fmt(prefill/10000)+"% throughput · decode "+fmt(decode/10000)+"% step duration · split fabric "+fmt(fabric/10000)+"% throughput. Sustained for the replay; fixed overhead, allocation, prices and SLOs unchanged. Not measured hardware uncertainty.","chart-note"));
+  }
+  body.append(chart(condition));
   const summary=element("p","Blue: full-objective Pareto frontier, evaluated on exact costs, TTFT, completion, SLO goodput and TPOT when available. This chart is a two-axis projection with rounded-up cost; gray shows other eligible plans. Near-overlapping labels are grouped. The table includes every plan, even those meeting no SLO.", "chart-note");
   body.append(summary);
   const table=element("table");table.setAttribute("aria-label",condition.condition.name+" simulated results");
@@ -319,9 +331,10 @@ $("coverage-floor").addEventListener("input",renderDecision);
 $("case-reset").addEventListener("click",()=>{
   state.trace=demoTrace();
   for(const [i,f] of fleetDefaults.entries()){for(const [key] of numericFields)$("fleet-"+i+"-"+key).value=f[key];renderDiagram($("fleet-list").children[i],i);}
-  const defaults={"prefill-rate":24000,"overhead":250,"decode-step":1000,"ttft-slo":250,"e2e-slo":3000,"tpot-slo":0,"window-start":100,"window-end":300,"coverage-floor":95};
+  const defaults={"prefill-rate":24000,"overhead":250,"decode-step":1000,"ttft-slo":250,"e2e-slo":3000,"tpot-slo":0,"window-start":100,"window-end":300,"coverage-floor":95,"stress-prefill":70,"stress-decode":150,"stress-fabric":50};
   for(const [id,val] of Object.entries(defaults))$(id).value=val;
   $("localized").checked=false;$("window-options").hidden=true;
+  $("timing-stress").checked=false;$("timing-stress-options").hidden=true;
   $("policies").querySelectorAll("input").forEach((p,i)=>p.checked=i<2);
   document.querySelector("[data-scale=\"500000\"]").click();
   showTrace("Sizing example restored: synthetic records only.");
@@ -355,6 +368,8 @@ document.querySelectorAll("[data-scale]").forEach(b=>b.addEventListener("click",
 $("localized").addEventListener("change",()=>{$("window-options").hidden=!$("localized").checked;dirty()});
 $("window-start").addEventListener("input",dirty);
 $("window-end").addEventListener("input",dirty);
+$("timing-stress").addEventListener("change",()=>{$("timing-stress-options").hidden=!$("timing-stress").checked;dirty()});
+for(const id of ["stress-prefill","stress-decode","stress-fabric"])$(id).addEventListener("input",dirty);
 $("policies").addEventListener("change",dirty);
 document.querySelectorAll(".model-strip input").forEach(el=>el.addEventListener("input",dirty));
 $("token").addEventListener("input",()=>{$("connection-badge").textContent=$("token").value?"Token supplied":"Token needed";$("connection-badge").className="badge"});

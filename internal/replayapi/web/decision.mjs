@@ -14,6 +14,42 @@ function cost(row){
     prefill*positive(row.prefill_hourly_cost_microusd)+(total-prefill)*positive(row.decode_hourly_cost_microusd);
   return {n:positive(row.result.simulated_us)*price,d:hourUS*positive(row.result.slo_met)}
 }
+// A timing-stress row includes the nominal fixed fleet and its effective
+// scenario configuration. Recompute the same integer scaling before
+// allowing a cross-condition decision; no topology, price or SLO drift.
+const ppm=1000000n;
+function factor(value,min,max){
+  const n=value??1000000;
+  if(!Number.isSafeInteger(n)||n<min||n>max)throw new Error("Invalid condition timing factor.");
+  return BigInt(n);
+}
+function configKey(config){
+  if(!config||typeof config!=="object"||Array.isArray(config))throw new Error("Missing fleet configuration.");
+  return JSON.stringify(Object.keys(config).sort().map(k=>[k,config[k]]));
+}
+function nominalConfig(condition,row){
+  const prefill=factor(condition.prefill_rate_scale_ppm,100000,1000000);
+  const decode=factor(condition.decode_step_scale_ppm,1000000,5000000);
+  const fabric=factor(condition.fabric_rate_scale_ppm,100000,1000000);
+  const stressed=prefill!==ppm||decode!==ppm||fabric!==ppm;
+  if(!stressed){
+    if(row.fleet_config!=null)throw new Error("Unexpected nominal fleet override in unstressed condition.");
+    return configKey(row.config);
+  }
+  const base=row.fleet_config;
+  if(!base)throw new Error("Missing nominal fleet for timing stress.");
+  const expected={...base,
+    prefill_tokens_per_second:Number(positive(base.prefill_tokens_per_second)*prefill/ppm),
+    decode_step_us:Number((positive(base.decode_step_us)*decode+ppm-1n)/ppm)};
+  if((base.prefill_replicas??0)>0)expected.fabric_mib_per_second=Number(positive(base.fabric_mib_per_second)*fabric/ppm);
+  if(expected.prefill_tokens_per_second<1||expected.prefill_tokens_per_second>1e9||
+    expected.decode_step_us<1||expected.decode_step_us>1e9||
+    ((base.prefill_replicas??0)>0&&(expected.fabric_mib_per_second<1||expected.fabric_mib_per_second>1e6))||
+    configKey(expected)!==configKey(row.config)){
+    throw new Error("Effective timing configuration differs from declared stress.");
+  }
+  return configKey(base);
+}
 export function robustPlans(conditions,target){
   if(!Array.isArray(conditions)||!conditions.length||!Number.isInteger(target)||target<1||target>100)throw new Error("Choose an integer coverage threshold from 1 to 100%.");
   const seen=new Map(),rows=[];
@@ -22,7 +58,7 @@ export function robustPlans(conditions,target){
     const unique=new Set();
     for(const row of c.scenarios){
       const key=JSON.stringify([row.fleet,row.result.policy]);
-      const signature=JSON.stringify([row.config,row.replica_hourly_cost_microusd,row.prefill_hourly_cost_microusd,row.decode_hourly_cost_microusd]);
+      const signature=JSON.stringify([nominalConfig(c.condition,row),row.replica_hourly_cost_microusd,row.prefill_hourly_cost_microusd,row.decode_hourly_cost_microusd]);
       if(unique.has(key))throw new Error("Duplicate fleet/policy in one condition.");unique.add(key);
       const met=nonnegative(row.result.slo_met),total=positive(row.result.requests);
       if(met>total)throw new Error("SLO compliance exceeds request count.");

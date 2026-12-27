@@ -28,3 +28,16 @@ test("split pools use stage-weighted rates and comparison fails closed on incons
   assert.throws(()=>robustPlans([condition("normal",a,a)],95),/Duplicate/);
   assert.throws(()=>robustPlans([condition("normal",a),condition("peak",row("new",100,1))],95),/differs/);
 });
+
+test("timing uncertainty compares one unchanged nominal fleet and rejects forged effective config",()=>{
+  const a=row("plan",100,100),base={replicas:2,prefill_replicas:1,prefill_tokens_per_second:11,decode_step_us:7,fabric_mib_per_second:7,ttft_target_us:99};
+  a.config=base;
+  const stress={...a,fleet_config:{...base},config:{...base,prefill_tokens_per_second:3,decode_step_us:11,fabric_mib_per_second:3},result:{...a.result,slo_met:90,simulated_us:200}};
+  const c={condition:{name:"slower",prefill_rate_scale_ppm:333333,decode_step_scale_ppm:1500000,fabric_rate_scale_ppm:500000},scenarios:[stress]};
+  assert.equal(robustPlans([condition("normal",a),c],95).winners.length,0);
+  assert.equal(robustPlans([condition("normal",a),c],90).winners[0].coverageCondition,"slower");
+  assert.throws(()=>robustPlans([condition("normal",a),{...c,scenarios:[{...stress,config:{...stress.config,replicas:1}}]}],90),/Effective timing/);
+  assert.throws(()=>robustPlans([condition("normal",a),{...c,scenarios:[{...stress,fleet_config:null}]}],90),/Missing nominal/);
+  assert.throws(()=>robustPlans([condition("normal",a),{...c,scenarios:[{...stress,config:{...stress.config,ttft_target_us:100}}]}],90),/Effective timing/);
+  assert.throws(()=>robustPlans([condition("normal",a),{...c,scenarios:[{...stress,fleet_config:{...base,ttft_target_us:100},config:{...stress.config,ttft_target_us:100}}]}],90),/Fleet configuration differs/);
+});

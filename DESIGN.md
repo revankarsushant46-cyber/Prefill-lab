@@ -16,7 +16,8 @@ not decorative imagery or fictitious metrics.
 - Sharp, 7–12px control and panel radius; single fine borders, no heavy
   shadows. Buttons have consistent hover, focus, selected and disabled states.
 - First viewport: real sizing question with illustrative topology,
-  actual trace histogram from metadata, traffic stress and routing inputs.
+  actual trace histogram from metadata, traffic stress, optional bounded
+  compute/fabric sensitivity controls and routing inputs.
   Configure separates fleet layouts and expandable model timing.
 - Compare shows cross-condition qualification, exact minimax cost and
   per-condition Pareto evidence. Tables scroll independently on phones.
