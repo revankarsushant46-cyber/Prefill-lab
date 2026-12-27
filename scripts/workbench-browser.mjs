@@ -1,0 +1,130 @@
+// Browser integration test: built Go binary + actual headless Chrome.
+// Uses only synthetic records and a nonsecret fixture credential.
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {mkdtemp,rm,writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+
+const binary=process.argv[2],screenshot=process.argv[3];
+assert.ok(binary&&screenshot,"usage: node workbench-browser.mjs <built-api> <screenshot>");
+const token="test-only-prefill-workbench-local-token-123";
+const directory=await mkdtemp(join(tmpdir(),"prefill-browser-"));
+let server,chrome,ws;
+const pending=new Map(),errors=[],requests=[];
+let sequence=0;
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(fn,label,ms=15000){
+  const deadline=Date.now()+ms;
+  while(Date.now()<deadline){const result=await fn();if(result)return result;await pause(100)}
+  throw new Error("Timed out: "+label);
+}
+function outputMatch(proc,regex,label){
+  let data="",found;
+  proc.stderr.setEncoding("utf8");
+  proc.stderr.on("data",chunk=>{data+=chunk;found=found||regex.exec(data)});
+  let failure;
+  proc.on("error",err=>{failure=err});
+  return until(()=>{
+    if(failure)throw failure;
+    if(proc.exitCode!==null)throw new Error(label+" exited: "+data.slice(-300));
+    return found;
+  },label);
+}
+function command(method,params={}){
+  return new Promise((resolve,reject)=>{
+    const id=++sequence;
+    const timer=setTimeout(()=>{pending.delete(id);reject(new Error("CDP timeout: "+method))},15000);
+    pending.set(id,{resolve,reject,timer});
+    ws.send(JSON.stringify({id,method,params}));
+  });
+}
+async function evalPage(expression){
+  const r=await command("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});
+  if(r.exceptionDetails)throw new Error("Page evaluation failed: "+r.exceptionDetails.text);
+  return r.result.value;
+}
+async function waitPage(expression,label,ms=20000){
+  return until(async()=>{try{return await evalPage(expression)}catch(err){if(/context.*(destroyed|not found)|Cannot find context/i.test(err.message))return false;throw err}},label,ms);
+}
+function click(id){return evalPage("document.getElementById("+JSON.stringify(id)+").click();true")}
+function value(id,val){return evalPage("(()=>{const el=document.getElementById("+JSON.stringify(id)+");el.value="+JSON.stringify(val)+";el.dispatchEvent(new Event('input',{bubbles:true}));return true})()")}
+try{
+  server=spawn(binary,["-listen","127.0.0.1:0","-deadline","15s"],{
+    env:{...process.env,PREFILL_LAB_API_TOKEN:token},stdio:["ignore","ignore","pipe"]
+  });
+  const [,port]=await outputMatch(server,/listening on http:\/\/127\.0\.0\.1:(\d+)/,"local API");
+  chrome=spawn(process.env.CHROME_BIN||"google-chrome",[
+    "--headless=new","--no-sandbox","--disable-dev-shm-usage","--disable-gpu","--disable-background-networking",
+    "--no-first-run","--remote-debugging-port=0","--user-data-dir="+join(directory,"chrome"),"about:blank"
+  ],{stdio:["ignore","ignore","pipe"]});
+  const [,debugPort]=await outputMatch(chrome,/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//,"Chrome DevTools");
+  const debugBase="http://127.0.0.1:"+debugPort;
+  const pages=await (await fetch(debugBase+"/json/list")).json();
+  const page=pages.find(p=>p.type==="page");
+  assert.ok(page?.webSocketDebuggerUrl);
+  ws=new WebSocket(page.webSocketDebuggerUrl);
+  ws.addEventListener("message",event=>{
+    const m=JSON.parse(event.data);
+    if(m.id){
+      const p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timer);
+      if(m.error)p.reject(new Error(m.error.message));else p.resolve(m.result);return;
+    }
+    if(m.method==="Runtime.exceptionThrown")errors.push(m.params.exceptionDetails.text);
+    if(m.method==="Network.requestWillBeSent"&&m.params.request.url.endsWith("/v1/twin")&&m.params.request.postData)
+      requests.push(JSON.parse(m.params.request.postData));
+  });
+  await new Promise((resolve,reject)=>{ws.addEventListener("open",resolve,{once:true});ws.addEventListener("error",reject,{once:true})});
+  await command("Page.enable");await command("Runtime.enable");await command("Network.enable",{maxPostDataSize:2097152});
+  await command("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await command("Page.navigate",{url:"http://127.0.0.1:"+port+"/"});
+  await waitPage("document.readyState==='complete'&&document.querySelectorAll('.fleet').length===3","workbench startup");
+  assert.equal(await evalPage("document.getElementById('record-count').textContent"),"96");
+  await value("token",token);await click("run");
+  await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')","demo twin replay");
+  assert.equal(await evalPage("document.querySelectorAll('#result-body tbody tr').length"),6);
+  assert.ok(await evalPage("document.querySelector('svg.chart')!==null&&document.getElementById('fingerprint').textContent.includes('SHA-256')"));
+  await evalPage("document.getElementById('conditions').children[1].click()");
+  assert.equal(await evalPage("document.querySelector('#result-body table').getAttribute('aria-label')"),"2× arrival pressure simulated results");
+  assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true);
+  const shot=await command("Page.captureScreenshot",{format:"png",fromSurface:true});
+  await writeFile(screenshot,Buffer.from(shot.data,"base64"));
+
+  const syntheticFile=join(directory,"fixture.jsonl");
+  await writeFile(syntheticFile,
+    JSON.stringify({arrival_us:0,tenant:"synthetic-private-name",prefix_blocks:[777,888],prompt_tokens:32,output_tokens:2})+"\n"+
+    JSON.stringify({arrival_us:1000,tenant:"synthetic-private-name",prefix_blocks:[777,999],prompt_tokens:32,output_tokens:2})+"\n");
+  const {root}=await command("DOM.getDocument");
+  const {nodeId}=await command("DOM.querySelector",{nodeId:root.nodeId,selector:"#trace-file"});
+  await command("DOM.setFileInputFiles",{nodeId,files:[syntheticFile]});
+  await waitPage("document.getElementById('trace-status').textContent.includes('2 records ready')","local anonymized file import");
+  await click("run");
+  await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')","imported-trace replay");
+  const submitted=requests.at(-1)?.trace;
+  assert.ok(submitted,"captured actual submitted workload");
+  assert.deepEqual(submitted.map(r=>r.tenant),["tenant-1","tenant-1"]);
+  assert.deepEqual(submitted.map(r=>r.prefix_blocks),[[1,2],[1,3]]);
+  assert.equal(JSON.stringify(submitted).includes("synthetic-private-name"),false);
+
+  await evalPage("document.querySelector('.calibration summary').click()");
+  await value("prefill-samples","10,20\n20,30\n30,40");
+  await value("decode-samples","15,15,15");
+  await click("fit");
+  await waitPage("!document.getElementById('apply-fit').disabled","actual API calibration");
+  await click("apply-fit");
+  assert.equal(await evalPage("document.getElementById('prefill-rate').value"),"1000000");
+  assert.equal(await evalPage("document.getElementById('overhead').value"),"10");
+  assert.equal(await evalPage("document.getElementById('decode-step').value"),"5");
+  await command("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true);
+  assert.equal(errors.length,0,errors.join("\n"));
+  console.log("Real browser: authenticated twin, chart/table, anonymized import, calibration, 1440px/390px overflow checks passed.");
+}finally{
+  if(ws)ws.close();
+  for(const p of pending.values())clearTimeout(p.timer);
+  pending.clear();
+  chrome?.kill();
+  server?.kill();
+  await pause(200);
+  await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:200});
+}
