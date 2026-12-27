@@ -15,15 +15,15 @@ func TestSLOFailurePatternsExhaustive(t *testing.T) {
 		if mask&1 != 0 { ttft++ }
 		if mask&2 != 0 { e2e++ }
 		if mask&4 != 0 { tpot++ }
-		if b.record(c,ttft,e2e,tpot,2) != (mask == 0) { t.Fatalf("mask %d",mask) }
+		if b.record(c,ttft,e2e,tpot,0,2) != (mask == 0) { t.Fatalf("mask %d",mask) }
 	}
 	if b.Any != 7 || b.TTFT != 4 || b.EndToEnd != 4 || b.TPOT != 4 || b.Multiple != 4 || len(b.Patterns) != 7 {
 		t.Fatalf("unexpected counts: %+v",b)
 	}
 	for pattern,n := range b.Patterns { if n != 1 { t.Fatalf("%s=%d",pattern,n) } }
-	if !b.record(c,10,20,999,1) { t.Fatal("single token has no interval") }
+	if !b.record(c,10,20,999,999,1) { t.Fatal("single token has no interval") }
 	c.TPOTTargetUS=0
-	if !b.record(c,10,20,999,2) { t.Fatal("disabled TPOT must not cause a miss") }
+	if !b.record(c,10,20,999,999,2) { t.Fatal("disabled TPOT must not cause a miss") }
 }
 
 func TestReplaySLOFailureAttribution(t *testing.T) {
@@ -45,4 +45,43 @@ func TestReplaySLOFailureAttribution(t *testing.T) {
 		if err!=nil {t.Fatal(err)}
 		if got.Requests-got.SLOMet!=got.SLOFailures.Any {t.Fatal("failure partition must reconcile")}
 	}
+}
+
+func TestWorstGapObjectiveIndependentOfAveragePacing(t *testing.T) {
+	c:=smallConfig()
+	c.BatchSize=2
+	c.TTFTTargetUS,c.E2ETargetUS,c.TPOTTargetUS=100,100,8
+	trace:=[]Request{{Prompt:4,Output:3},{At:11,Prompt:4,Output:1}}
+	base,err:=Replay(context.Background(),c,trace,RoundRobin)
+	if err!=nil { t.Fatal(err) }
+	if base.SLOMet!=2 || base.TokenSpacing.TPOT.P95!=8 || base.TokenSpacing.WorstGap.P95!=10 {t.Fatalf("unexpected baseline %+v",base)}
+	c.WorstGapTargetUS=9
+	strict,err:=Replay(context.Background(),c,trace,RoundRobin)
+	if err!=nil {t.Fatal(err)}
+	if strict.SLOMet!=1 || strict.SLOFailures.WorstGap!=1 || strict.SLOFailures.TPOT!=0 ||
+		strict.SLOFailures.Patterns["worst_gap"]!=1 || strict.SLOFailures.Any!=1 ||
+		*strict.TokenSpacing!=*base.TokenSpacing || strict.SimulatedUS!=base.SimulatedUS ||
+		strict.TTFT!=base.TTFT || strict.EndToEnd!=base.EndToEnd {
+		t.Fatalf("unexpected strict result %+v",strict)
+	}
+	c.WorstGapTargetUS=10
+	equal,err:=Replay(context.Background(),c,trace,RoundRobin)
+	if err!=nil || equal.SLOMet!=2 {t.Fatalf("inclusive bound failed: %+v %v",equal,err)}
+	c.WorstGapTargetUS=-1
+	if c.Validate()==nil {t.Fatal("negative threshold accepted")}
+}
+
+func TestWorstGapAllMasks(t *testing.T) {
+	c:=smallConfig()
+	c.TTFTTargetUS,c.E2ETargetUS,c.TPOTTargetUS,c.WorstGapTargetUS=10,20,5,6
+	var b SLOFailureBreakdown
+	for mask:=0;mask<16;mask++{
+		ttft,e2e,tpot,gap:=int64(10),int64(20),int64(5),int64(6)
+		if mask&1!=0{ttft++};if mask&2!=0{e2e++};if mask&4!=0{tpot++};if mask&8!=0{gap++}
+		if b.record(c,ttft,e2e,tpot,gap,2)!=(mask==0){t.Fatalf("mask %d",mask)}
+	}
+	if b.Any!=15||b.TTFT!=8||b.EndToEnd!=8||b.TPOT!=8||b.WorstGap!=8||b.Multiple!=11||len(b.Patterns)!=15 {
+		t.Fatalf("wrong count %+v",b)
+	}
+	if !b.record(c,10,20,999,999,1){t.Fatal("single-token request must ignore both pacing criteria")}
 }

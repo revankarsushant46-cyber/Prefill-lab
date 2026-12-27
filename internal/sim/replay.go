@@ -439,7 +439,7 @@ func (f *fleet) finishStep(w *replica, now int64) error {
 			f.metrics.tpot = append(f.metrics.tpot, tpot)
 			f.metrics.worstGap = append(f.metrics.worstGap, s.maxTokenGap)
 		}
-		met := f.metrics.result.SLOFailures.record(f.config, s.ttft, e2e, tpot, s.request.Output)
+		met := f.metrics.result.SLOFailures.record(f.config, s.ttft, e2e, tpot, s.maxTokenGap, s.request.Output)
 		if met { f.metrics.result.SLOMet++ }
 		if f.phases!=nil { f.phases.complete(s,now,e2e,tpot,met) }
 	}

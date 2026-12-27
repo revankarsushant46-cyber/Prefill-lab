@@ -74,6 +74,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags.Int64Var(&config.TTFTTargetUS, "ttft-slo-us", config.TTFTTargetUS, "time-to-first-token target in microseconds")
 	flags.Int64Var(&config.E2ETargetUS, "e2e-slo-us", config.E2ETargetUS, "end-to-end target in microseconds")
 	flags.Int64Var(&config.TPOTTargetUS, "tpot-slo-us", config.TPOTTargetUS, "maximum average time per output-token interval (0 disables)")
+	flags.Int64Var(&config.WorstGapTargetUS, "worst-gap-slo-us", config.WorstGapTargetUS, "maximum duration of any inter-token interval (0 disables)")
 	flags.Int64Var(&config.KVBytesPerToken, "kv-bytes-per-token", config.KVBytesPerToken, "KV bytes transferred per prompt token in a split fleet")
 	flags.Int64Var(&config.FabricMiBPerSec, "fabric-mib-per-sec", config.FabricMiBPerSec, "shared KV transfer bandwidth in MiB/s")
 	flags.Int64Var(&config.FabricLatencyUS, "fabric-latency-us", config.FabricLatencyUS, "fixed KV transfer latency in microseconds")
@@ -317,7 +318,9 @@ func printTable(out io.Writer, r report) error {
 	if r.Config.TPOTTargetUS > 0 {
 		tpotSLO = fmt.Sprintf("%.3fms", float64(r.Config.TPOTTargetUS)/1000)
 	}
-	fmt.Fprintf(w, "\nOutput pacing (excludes first token; TPOT SLO %s)\n", tpotSLO)
+	gapSLO := "disabled"
+	if r.Config.WorstGapTargetUS > 0 { gapSLO = fmt.Sprintf("%.3fms", float64(r.Config.WorstGapTargetUS)/1000) }
+	fmt.Fprintf(w, "\nOutput pacing (excludes first token; TPOT SLO %s; worst-gap SLO %s)\n", tpotSLO, gapSLO)
 	fmt.Fprintln(w, "FLEET\tPOLICY\tREQUESTS WITH INTERVALS\tP95 TPOT\tP95 WORST TOKEN GAP")
 	for _, result := range r.Results {
 		if s := result.TokenSpacing; s != nil {

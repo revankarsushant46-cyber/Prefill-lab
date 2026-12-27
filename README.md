@@ -104,14 +104,27 @@ report without rerunning; raw JSON export preserves the original engine report.
 ## SLO failure attribution
 
 Each result now counts distinct failed requests, overlapping individual
-TTFT/E2E/TPOT misses, multi-criterion misses and exact failed-criterion
-patterns (a bounded seven-key histogram). A request is counted once in
+TTFT/E2E/TPOT/worst-gap misses, multi-criterion misses and exact failed-criterion
+patterns (a bounded fifteen-key histogram). A request is counted once in
 `any`, so `requests - slo_met == slo_failures.any`. Individual columns
 can overlap; TPOT is evaluated only when enabled and when at least two
 output tokens exist. The workbench exposes the actual counts for each
 fleet/policy in Compare; disabling TPOT changes neither latency nor
 failure counts for other criteria. All values are modeled, not GPU
 observations.
+
+## Worst inter-token gap objective
+
+The optional `-worst-gap-slo-us` (API and Twin configuration
+`worst_gap_target_us`, Configure → Model timing) limits the largest
+single interval between output tokens. Zero disables it. TPOT remains
+an independently optional average-interval target; one-token responses
+are exempt from both pacing constraints. Exact counts reconcile with the
+distinct SLO-failure attribution, including combinations. The new
+threshold changes SLO goodput, not the event clock or routing. As an
+analytic case, tokens emitted at 11, 21 and 27 µs have TPOT 8 µs and
+worst gap 10 µs. A 9 µs worst-gap SLO rejects that request even if its
+8 µs TPOT target passes.
 
 ## Asymmetric active KV budgets
 

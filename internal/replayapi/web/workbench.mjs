@@ -134,7 +134,7 @@ function payload() {
   const config={prefill_tokens_per_second:readNumber("prefill-rate",1,1000000000),
     step_overhead_us:readNumber("overhead",0,1000000000),decode_step_us:readNumber("decode-step",1,1000000000),
     ttft_target_us:readNumber("ttft-slo",1,1000000)*1000,e2e_target_us:readNumber("e2e-slo",1,1000000)*1000,
-    tpot_target_us:readNumber("tpot-slo",0,1000000000)};
+    tpot_target_us:readNumber("tpot-slo",0,1000000000),worst_gap_target_us:readNumber("worst-gap-slo",0,1000000000)};
   const experiment={trace:state.trace,config,conditions,fleets,policies};
   if($("localized").checked){
     const start=Math.round(readNumber("window-start",0,1000000000000,false)*1000),end=Math.round(readNumber("window-end",0.01,1000000000000,false)*1000);
@@ -310,18 +310,18 @@ function renderCondition(i){
 function renderSLOEvidence(body,condition){
   const section=element("section",null,"memory-evidence");
   section.append(element("h3","SLO failure attribution"));
-  section.append(element("p","Counts are per request. A request can violate more than one objective, so the three criterion columns may overlap. Distinct failures equal requests minus SLO passes; disabled TPOT contributes zero failures.","chart-note"));
+  section.append(element("p","Counts are per request. A request can violate more than one objective, so the criterion columns may overlap. Distinct failures equal requests minus SLO passes; disabled pacing objectives contribute zero failures.","chart-note"));
   const table=element("table",null,"slo-table");
   table.setAttribute("aria-label","Per-request SLO failure attribution");
   const head=element("thead"),hr=element("tr");
-  ["Fleet · policy","Failed requests","TTFT misses","Completion misses","TPOT misses","Multiple criteria"].forEach(label=>{const th=element("th",label);th.scope="col";hr.append(th)});
+  ["Fleet · policy","Failed requests","TTFT misses","Completion misses","TPOT misses","Worst gap misses","Multiple criteria"].forEach(label=>{const th=element("th",label);th.scope="col";hr.append(th)});
   head.append(hr);table.append(head);
   const rows=element("tbody");
   for(const s of condition.scenarios){
     const r=s.result,b=r.slo_failures;
     if(!b)continue;
     const tr=element("tr",null,s.pareto?"frontier-row":"");
-    ["#"+s.id+" "+s.fleet+" · "+r.policy,fmt(b.any)+" / "+fmt(r.requests),fmt(b.ttft),fmt(b.end_to_end),fmt(b.tpot),fmt(b.multiple)].forEach(v=>tr.append(element("td",v)));
+    ["#"+s.id+" "+s.fleet+" · "+r.policy,fmt(b.any)+" / "+fmt(r.requests),fmt(b.ttft),fmt(b.end_to_end),fmt(b.tpot),fmt(b.worst_gap??0),fmt(b.multiple)].forEach(v=>tr.append(element("td",v)));
     rows.append(tr);
   }
   table.append(rows);
@@ -392,7 +392,7 @@ $("coverage-floor").addEventListener("input",renderDecision);
 $("case-reset").addEventListener("click",()=>{
   state.trace=demoTrace();
   for(const [i,f] of fleetDefaults.entries()){for(const [key] of numericFields)$("fleet-"+i+"-"+key).value=f[key];renderDiagram($("fleet-list").children[i],i);}
-  const defaults={"prefill-rate":24000,"overhead":250,"decode-step":1000,"ttft-slo":250,"e2e-slo":3000,"tpot-slo":0,"window-start":100,"window-end":300,"coverage-floor":95,"stress-prefill":70,"stress-decode":150,"stress-fabric":50};
+  const defaults={"prefill-rate":24000,"overhead":250,"decode-step":1000,"ttft-slo":250,"e2e-slo":3000,"tpot-slo":0,"worst-gap-slo":0,"window-start":100,"window-end":300,"coverage-floor":95,"stress-prefill":70,"stress-decode":150,"stress-fabric":50};
   for(const [id,val] of Object.entries(defaults))$(id).value=val;
   $("localized").checked=false;$("window-options").hidden=true;
   $("timing-stress").checked=false;$("timing-stress-options").hidden=true;
