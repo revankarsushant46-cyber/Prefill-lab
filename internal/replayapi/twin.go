@@ -29,6 +29,11 @@ type trafficCondition struct {
 	ArrivalScalePPM int64 `json:"arrival_scale_ppm"`
 }
 
+type burstWindow struct {
+	StartUS int64 `json:"start_us"`
+	EndUS int64 `json:"end_us"`
+}
+
 type fleetOption struct {
 	Name string
 	Config sim.Config
@@ -46,11 +51,13 @@ type twinScenario struct {
 	Eligible bool `json:"eligible"`
 	Pareto bool `json:"pareto"`
 	DominatedBy int `json:"dominated_by,omitempty"`
+	Phases *sim.PhaseMetrics `json:"arrival_phases,omitempty"`
 }
 
 type twinCondition struct {
 	Condition trafficCondition `json:"condition"`
 	Fingerprint string `json:"replay_input_sha256"`
+	Window *burstWindow `json:"transformed_burst_window,omitempty"`
 	Scenarios []twinScenario `json:"scenarios"`
 	Frontier []int `json:"frontier_ids"`
 }
@@ -64,13 +71,14 @@ type twinReport struct {
 	HashScope string `json:"replay_input_hash_scope"`
 	Objectives []string `json:"pareto_objectives"`
 	Conditions []twinCondition `json:"conditions"`
+	Window *burstWindow `json:"burst_window,omitempty"`
 }
 
 func serveTwin(ctx context.Context, w http.ResponseWriter, body []byte) {
 	reject := func(code, detail string) { fail(w, http.StatusUnprocessableEntity, code, detail) }
 	cancelled := func() { fail(w, http.StatusGatewayTimeout, "replay_cancelled", "request deadline or cancellation reached") }
 	fields, err := strictObject(body, map[string]bool{
-		"trace":true, "config":true, "policies":true, "expected_replay_sha256":true, "conditions":true, "fleets":true,
+		"trace":true, "config":true, "policies":true, "expected_replay_sha256":true, "conditions":true, "fleets":true, "burst_window":true,
 	})
 	if err != nil {
 		reject("invalid_request", "expected one JSON object with trace, conditions and fleets")
@@ -89,6 +97,8 @@ func serveTwin(ctx context.Context, w http.ResponseWriter, body []byte) {
 		reject("invalid_fleets", err.Error())
 		return
 	}
+	window, err := readWindow(fields["burst_window"], req.Trace)
+	if err != nil { reject("invalid_burst_window",err.Error()); return }
 	count := len(conditions)*len(fleets)*len(req.Policies)
 	if count > maxTwinScenarios {
 		reject("twin_limit", "at most 32 condition/fleet/policy scenarios")
@@ -125,24 +135,35 @@ func serveTwin(ctx context.Context, w http.ResponseWriter, body []byte) {
 		CostModel:"constant_allocated_replicas_times_simulated_hours_times_operator_price",
 		SourceFingerprint:source, HashScope:workload.ReplayHashScope,
 		Objectives: []string{"min:p95_ttft_us","min:p95_end_to_end_us","max:slo_requests_per_second","min:modeled_cost_per_slo_request"},
-		Conditions: make([]twinCondition,0,len(conditions)),
+		Conditions: make([]twinCondition,0,len(conditions)), Window:window,
 	}
 	for _, r := range req.Trace { if r.Output>1 { out.Objectives=append(out.Objectives,"min:p95_tpot_us"); break } }
 	id := 0
 	for _, condition := range conditions {
-		trace := compressArrivals(req.Trace,condition.ArrivalScalePPM)
+		var trace []sim.Request
+		var membership []sim.ArrivalPhase
+		var transformed *burstWindow
+		if window==nil { trace=compressArrivals(req.Trace,condition.ArrivalScalePPM) } else {
+			trace,membership,transformed=compressWindow(req.Trace,condition.ArrivalScalePPM,*window)
+		}
 		hash, err := workload.ReplayFingerprint(ctx,req.Config.BlockTokens,trace)
 		if err != nil { cancelled(); return }
-		report := twinCondition{Condition:condition,Fingerprint:hash,Scenarios:make([]twinScenario,0,len(fleets)*len(req.Policies))}
+		report := twinCondition{Condition:condition,Fingerprint:hash,Window:transformed,Scenarios:make([]twinScenario,0,len(fleets)*len(req.Policies))}
 		for _, fleet := range fleets {
 			for _, policy := range req.Policies {
-				result, err := sim.Replay(ctx,fleet.Config,trace,policy)
+				var result sim.Result
+				var phases *sim.PhaseMetrics
+				if transformed==nil { result,err=sim.Replay(ctx,fleet.Config,trace,policy) } else {
+					var measured sim.PhaseMetrics
+					result,measured,err=sim.ReplayWithPhases(ctx,fleet.Config,trace,policy,membership,trace[0].At+transformed.EndUS)
+					if err==nil { phases=&measured }
+				}
 				if err != nil {
 					if ctx.Err()!=nil { cancelled() } else { fail(w,http.StatusInternalServerError,"replay_failed","simulator could not complete the experiment") }
 					return
 				}
 				id++
-				s := twinScenario{ID:id,Fleet:fleet.Name,Config:fleet.Config,HourlyMicrousd:fleet.HourlyMicrousd,Result:result,Eligible:result.SLOMet>0}
+				s := twinScenario{ID:id,Fleet:fleet.Name,Config:fleet.Config,HourlyMicrousd:fleet.HourlyMicrousd,Result:result,Eligible:result.SLOMet>0,Phases:phases}
 				if !fillCosts(&s) {
 					fail(w,http.StatusInternalServerError,"cost_overflow","modeled cost exceeds supported integer range")
 					return
@@ -166,10 +187,56 @@ func compressArrivals(source []sim.Request, scale int64) []sim.Request {
 	first := source[0].At
 	for i,r := range source {
 		delta := r.At-first
-		r.At = first+(delta/partsPerMillion)*scale+(delta%partsPerMillion)*scale/partsPerMillion
+		r.At = first+scaleSpan(delta,scale)
 		out[i]=r
 	}
 	return out
+}
+
+func scaleSpan(delta,scale int64)int64{
+	return (delta/partsPerMillion)*scale+(delta%partsPerMillion)*scale/partsPerMillion
+}
+
+func readWindow(raw json.RawMessage,trace []sim.Request)(*burstWindow,error){
+	if raw==nil{return nil,nil}
+	fields,err:=strictObject(raw,map[string]bool{"start_us":true,"end_us":true})
+	var w burstWindow
+	span:=trace[len(trace)-1].At-trace[0].At
+	if err!=nil||len(fields)!=2||json.Unmarshal(raw,&w)!=nil||
+		w.StartUS<0||w.EndUS<=w.StartUS||w.EndUS>span||w.EndUS-w.StartUS<10{
+		return nil,fmt.Errorf("burst window is relative to first arrival, must be at least 10 us and end within the trace span")
+	}
+	for _,r:=range trace{
+		delta:=r.At-trace[0].At
+		if delta>=w.StartUS&&delta<w.EndUS{return &w,nil}
+	}
+	return nil,fmt.Errorf("burst window contains no source arrivals")
+}
+
+// Compress only the selected original arrival interval. Post-window
+// arrivals shift earlier by the removed duration, preserving all their
+// inter-arrival spacings. Membership uses original half-open source bounds
+// so virtual timestamps tied by integer rounding retain their cohorts.
+func compressWindow(source []sim.Request,scale int64,w burstWindow)([]sim.Request,[]sim.ArrivalPhase,*burstWindow){
+	out:=make([]sim.Request,len(source))
+	membership:=make([]sim.ArrivalPhase,len(source))
+	first:=source[0].At
+	end:=w.StartUS+scaleSpan(w.EndUS-w.StartUS,scale)
+	for i,r:=range source{
+		delta:=r.At-first
+		switch{
+		case delta<w.StartUS:
+			membership[i]=sim.BeforeWindow
+		case delta<w.EndUS:
+			membership[i]=sim.DuringWindow
+			r.At=first+w.StartUS+scaleSpan(delta-w.StartUS,scale)
+		default:
+			membership[i]=sim.AfterWindow
+			r.At=first+end+(delta-w.EndUS)
+		}
+		out[i]=r
+	}
+	return out,membership,&burstWindow{StartUS:w.StartUS,EndUS:end}
 }
 
 func label(s string) bool {

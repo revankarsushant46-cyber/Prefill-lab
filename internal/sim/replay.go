@@ -22,6 +22,7 @@ type queuedRequest struct {
 	enteredAt int64
 	queuedUS  int64
 	overtakes int
+	phase ArrivalPhase
 }
 
 type session struct {
@@ -72,10 +73,15 @@ type fleet struct {
 	ready    []*replica
 	rotation int
 	metrics  measurements
+	phases *phaseMeasurements
 }
 
 // Replay starts with empty caches and leaves the input request slice unchanged.
 func Replay(ctx context.Context, config Config, requests []Request, policy Policy) (Result, error) {
+	return replay(ctx,config,requests,policy,nil)
+}
+
+func replay(ctx context.Context, config Config, requests []Request, policy Policy, phases *phaseMeasurements) (Result, error) {
 	if err := config.Validate(); err != nil {
 		return Result{}, err
 	}
@@ -113,6 +119,7 @@ func Replay(ctx context.Context, config Config, requests []Request, policy Polic
 	f := fleet{
 		config: config, policy: policy, workers: make([]replica, config.Replicas),
 		metrics: newMeasurements(policy, len(requests), spacingCount, config),
+		phases: phases,
 	}
 	for i := range f.workers {
 		w := &f.workers[i]
@@ -162,7 +169,7 @@ func Replay(ctx context.Context, config Config, requests []Request, policy Polic
 					return Result{}, err
 				}
 			}
-			f.dispatch(requests[next])
+			if phases==nil { f.dispatch(requests[next]) } else { f.dispatchPhased(requests[next],phases.membership[next]) }
 			next++
 		}
 		for _, w := range f.ready {
@@ -195,9 +202,11 @@ func (f *fleet) markReady(w *replica) {
 	}
 }
 
-func (f *fleet) dispatch(r Request) {
+func (f *fleet) dispatch(r Request) { f.dispatchPhased(r,BeforeWindow) }
+
+func (f *fleet) dispatchPhased(r Request, phase ArrivalPhase) {
 	w := f.pick(r)
-	w.queue = append(w.queue, queuedRequest{Request: r, enteredAt: r.At})
+	w.queue = append(w.queue, queuedRequest{Request: r, enteredAt: r.At, phase:phase})
 	w.prefillDebt += int64(r.Prompt)
 	if w.stage == colocated {
 		w.outputDebt += int64(r.Output)
@@ -424,10 +433,10 @@ func (f *fleet) finishStep(w *replica, now int64) error {
 			f.metrics.tpot = append(f.metrics.tpot, tpot)
 			f.metrics.worstGap = append(f.metrics.worstGap, s.maxTokenGap)
 		}
-		if s.ttft <= f.config.TTFTTargetUS && e2e <= f.config.E2ETargetUS &&
-			(f.config.TPOTTargetUS == 0 || s.request.Output == 1 || tpot <= f.config.TPOTTargetUS) {
-			f.metrics.result.SLOMet++
-		}
+		met:=s.ttft <= f.config.TTFTTargetUS && e2e <= f.config.E2ETargetUS &&
+			(f.config.TPOTTargetUS == 0 || s.request.Output == 1 || tpot <= f.config.TPOTTargetUS)
+		if met { f.metrics.result.SLOMet++ }
+		if f.phases!=nil { f.phases.complete(s,now,e2e,tpot,met) }
 	}
 	clear(w.active[len(kept):])
 	w.active = kept

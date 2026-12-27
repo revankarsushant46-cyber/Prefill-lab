@@ -98,7 +98,15 @@ function payload() {
     step_overhead_us:readNumber("overhead",0,1000000000),decode_step_us:readNumber("decode-step",1,1000000000),
     ttft_target_us:readNumber("ttft-slo",1,1000000)*1000,e2e_target_us:readNumber("e2e-slo",1,1000000)*1000,
     tpot_target_us:readNumber("tpot-slo",0,1000000000)};
-  return {trace:state.trace,config,conditions,fleets,policies};
+  const experiment={trace:state.trace,config,conditions,fleets,policies};
+  if($("localized").checked){
+    const start=Math.round(readNumber("window-start",0,1000000000000,false)*1000),end=Math.round(readNumber("window-end",0.01,1000000000000,false)*1000);
+    const first=state.trace[0].arrival_us;
+    if(end<=start||end-start<10||end>stats.spanUS||!state.trace.some(r=>r.arrival_us-first>=start&&r.arrival_us-first<end))
+      throw new Error("Choose a burst window at least 10 µs long within the trace span, containing an arrival.");
+    experiment.burst_window={start_us:start,end_us:end};
+  }
+  return experiment;
 }
 async function api(path,body,kind) {
   if(state.active)throw new Error("An experiment is already running.");
@@ -180,7 +188,33 @@ function renderCondition(i){
     tbody.append(row);
   }
   table.append(tbody);const wrap=element("div",null,"table-wrap");wrap.append(table);body.append(wrap);
+  if(condition.transformed_burst_window)renderPhaseEvidence(body,condition);
   $("fingerprint").textContent="Source replay SHA-256: "+state.report.source_replay_sha256+" · Condition: "+condition.replay_input_sha256;
+}
+function renderPhaseEvidence(body,condition){
+  const section=element("section",null,"phase-evidence");
+  section.append(element("h3","Burst carryover"));
+  const window=condition.transformed_burst_window;
+  section.append(element("p","Transformed window "+ms(window.start_us)+" – "+ms(window.end_us)+" relative to first arrival. Cohorts retain source membership; tail is completion of pre/during requests, not a guarantee that the fleet recovered.","chart-note"));
+  const table=element("table",null,"phase-table");
+  table.setAttribute("aria-label","Arrival cohort latency and burst carryover");
+  const head=element("thead"),hr=element("tr");
+  ["Fleet · policy","Before p95 E2E","During p95 E2E","After p95 E2E","After p95 queue","After SLO","Outstanding at end","Prior completion tail"].forEach(s=>{const th=element("th",s);th.scope="col";hr.append(th)});
+  head.append(hr);table.append(head);
+  const rows=element("tbody");
+  const latency=(p,field)=>p?.[field]?.p95_us==null?"N/A":ms(p[field].p95_us);
+  for(const s of condition.scenarios){
+    const m=s.arrival_phases;
+    if(!m)continue;
+    const [before,during,after]=m.cohorts;
+    const row=element("tr");
+    ["#"+s.id+" "+s.fleet+" · "+s.result.policy,latency(before,"end_to_end"),latency(during,"end_to_end"),latency(after,"end_to_end"),latency(after,"queue"),
+      after.slo_met_pct==null?"N/A":fmt(after.slo_met_pct)+"%",fmt(m.before_or_during_outstanding_at_window_end),
+      ms(m.before_or_during_completion_tail_us)].forEach(v=>row.append(element("td",v)));
+    rows.append(row);
+  }
+  table.append(rows);
+  const wrap=element("div",null,"table-wrap");wrap.append(table);section.append(wrap);body.append(section);
 }
 function showReport(report) {
   if(report.kind!=="infrastructure_twin"||!Array.isArray(report.conditions)||!report.conditions.length)
@@ -211,6 +245,9 @@ document.querySelectorAll("[data-scale]").forEach(b=>b.addEventListener("click",
   $("pressure-hint").textContent=state.scale===1000000?"Only unmodified arrivals.":"Arrival spacing compressed; request mix unchanged.";
   dirty();
 }));
+$("localized").addEventListener("change",()=>{$("window-options").hidden=!$("localized").checked;dirty()});
+$("window-start").addEventListener("input",dirty);
+$("window-end").addEventListener("input",dirty);
 $("policies").addEventListener("change",dirty);
 document.querySelectorAll(".model-strip input").forEach(el=>el.addEventListener("input",dirty));
 $("token").addEventListener("input",()=>{$("connection-badge").textContent=$("token").value?"Token supplied":"Token needed";$("connection-badge").className="badge"});

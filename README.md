@@ -64,7 +64,8 @@ Go binary and needs no external JavaScript, fonts or provider accounts.
    Import supports exact safe-integer prefix IDs and the default 16-token
    block size; use the raw CLI/API for larger uint64 IDs or other block sizes.
 3. Edit nominal, sustained-capacity-loss and split-serving fleets, price
-   assumptions, traffic pressure and model/SLO settings. The calibration
+   assumptions, traffic pressure (whole trace or a localized burst window)
+   and model/SLO settings. The calibration
    panel fits operator-supplied isolated-step observations and shows
    residuals before optionally applying them.
 4. Run the actual local simulator, switch among condition-specific
@@ -229,6 +230,54 @@ Big-integer rational comparisons avoid overflow and rounding-induced false
 ties; displayed micro-USD values are rounded upward. The example’s
 virtual-clock elapsed times, 111 µs baseline and 61 µs compressed, and
 costs are analytically checked, not measured GPU speed or actual prices.
+
+### Localized pressure and post-burst carryover
+
+Whole-trace scaling is still the default. To test a transient offered-load
+spike, enable **Apply pressure only in a window** in the workbench, or add
+`burst_window` to `POST /v1/twin`. Its integer `start_us` and `end_us` are
+relative to the first original arrival. Use a half-open interval at least
+10 µs long, contained within the recorded arrival span and containing at
+least one source request. All conditions share the same source window.
+
+Only arrival spacing **inside** that interval is compressed. Pre-window
+arrivals are unchanged; post-window arrivals shift earlier by the removed
+duration but retain all their inter-arrival spacings. The one-million-ppm
+baseline is unchanged. Request order, token counts and tenant/prefix
+relationships are preserved. Because integer virtual-time scaling can
+create coincident arrivals, cohort membership is determined by the
+original source timestamps rather than reassigned after compression.
+
+Each scenario runs once continuously, carrying queue, active KV and prefix
+state across the boundaries. Optional `arrival_phases` includes before,
+during and after cohorts with request counts, exact TTFT/completion/queue
+percentiles, SLO counts and rates, and TPOT/gap where applicable; empty
+cohorts have null percentile/rate values. The condition's
+`transformed_burst_window` is relative to first arrival; the phase
+`window_end_us` is the absolute virtual-clock boundary. The backlog fields
+count before/during source arrivals whose completion exceeds that boundary
+and the time from boundary to their last completion. A completion exactly
+at the boundary is not outstanding. These are completion-tail diagnostics,
+**not** a guaranteed fleet recovery time, failure detection or a period
+of fully restored SLO service; post-window arrivals can still queue.
+
+Try the independently checked [localized burst fixture](examples/windowed-twin.json):
+
+```sh
+curl -fsS http://127.0.0.1:8080/v1/twin \
+  -H "Authorization: Bearer $PREFILL_LAB_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @examples/windowed-twin.json
+```
+
+With one serial replica, each request takes 11 virtual µs. The original
+source window [20,60) has one outstanding prior arrival and a 4 µs
+completion tail; compressing it by 2× yields [20,40), three outstanding
+prior arrivals, a 24 µs tail and post-window cohort p95 end-to-end latency
+35 µs rather than 15 µs. The actual simulator and separate serial-stage
+test assert these values, including split-stage queue accounting and
+unchanged aggregate results with phase collection. They are deterministic
+model expectations, not measured GPU latency.
 
 ### Calibrate model timings from isolated-step observations
 

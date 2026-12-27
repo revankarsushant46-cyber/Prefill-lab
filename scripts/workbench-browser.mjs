@@ -87,9 +87,17 @@ try{
   await evalPage("document.getElementById('conditions').children[1].click()");
   assert.equal(await evalPage("document.querySelector('#result-body table').getAttribute('aria-label')"),"2× arrival pressure simulated results");
   assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true);
+  await click("localized");
+  await click("run");
+  await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')&&document.querySelector('.phase-table')!==null","localized burst workbench");
+  assert.equal(await evalPage("document.querySelectorAll('.phase-table tbody tr').length"),6);
+  await evalPage("document.getElementById('conditions').children[1].click()");
+  assert.ok(await evalPage("document.querySelector('.phase-evidence').textContent.includes('200 ms')"));
+  assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true);
   const shot=await command("Page.captureScreenshot",{format:"png",fromSurface:true});
   await writeFile(screenshot,Buffer.from(shot.data,"base64"));
 
+  await click("localized"); // restore whole-trace mode for the tiny imported fixture
   const syntheticFile=join(directory,"fixture.jsonl");
   await writeFile(syntheticFile,
     JSON.stringify({arrival_us:0,tenant:"synthetic-private-name",prefix_blocks:[777,888],prompt_tokens:32,output_tokens:2})+"\n"+
@@ -118,7 +126,7 @@ try{
   await command("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
   assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true);
   assert.equal(errors.length,0,errors.join("\n"));
-  console.log("Real browser: authenticated twin, chart/table, anonymized import, calibration, 1440px/390px overflow checks passed.");
+  console.log("Real browser: authenticated twin, chart/table, localized burst carryover, anonymized import, calibration, 1440px/390px overflow checks passed.");
 }finally{
   if(ws)ws.close();
   for(const p of pending.values())clearTimeout(p.timer);
