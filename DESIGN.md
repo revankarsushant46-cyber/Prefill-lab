@@ -22,9 +22,12 @@ not decorative imagery or fictitious metrics.
   per-condition Pareto evidence. Tables scroll independently on phones.
   Edits retain previous report with explicit staleness status. Empty,
   no-qualified, tied, cancelled and completed states convey their meaning.
+- Full-width desktop workstation with matching 16–24px header and content
+  gutters, rather than a centered capped container. Prose retains a readable
+  line measure; mobile layout and content structure remain unchanged.
 - No external assets, providers, cloud credential, or GPU claims. The same
   UI runs through authenticated loopback or browser-local Go WASM.
 
 ## Verification
 Cross-platform Go CI and real Chromium exercise native/WASM parity,
-sizing example interaction, exact decision tests and desktop/mobile layout.
+sizing example interaction, exact decision tests and desktop/mobile and 1920/2560px edge alignment.

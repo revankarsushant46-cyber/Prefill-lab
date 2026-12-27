@@ -115,6 +115,25 @@ try{
   await click("run");
   await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')","demo twin replay");
   assert.equal(await evalPage("document.querySelectorAll('#result-body tbody tr').length"),6);
+  // Wide monitors should use the available width, not centered max-width
+  // content. Header and workflow follow the same bounded edge gutter.
+  for(const width of [1920,2560]){
+    await command("Emulation.setDeviceMetricsOverride",{width,height:1080,deviceScaleFactor:1,mobile:false});
+    for(const view of ["scenario","configure","compare"]){
+      await evalPage("document.querySelector('.workflow [data-view="+view+"]').click()");
+      const geometry=await evalPage("(()=>{const rect=s=>document.querySelector(s).getBoundingClientRect();const width=document.documentElement.clientWidth;return {width,left:rect('.workflow').left,right:width-rect('.workflow').right,brandLeft:rect('.brand').left,actionRight:width-rect('#run').right,overflow:document.documentElement.scrollWidth>innerWidth}})()");
+      assert.ok(geometry.left>=16&&geometry.left<=26&&geometry.right>=16&&geometry.right<=26,`wide edge gutters: ${view} ${JSON.stringify(geometry)}`);
+      assert.ok(Math.abs(geometry.brandLeft-geometry.left)<=1&&Math.abs(geometry.actionRight-geometry.right)<=1,`header/workspace alignment: ${JSON.stringify(geometry)}`);
+      assert.equal(geometry.overflow,false);
+      if(width===1920&&view!=="configure"){
+        const shot=await command("Page.captureScreenshot",{format:"png",fromSurface:true});
+        await writeFile(screenshot.replace(/\.png$/,"-wide-"+view+".png"),Buffer.from(shot.data,"base64"));
+      }
+      console.log("Wide geometry "+width+" "+view+": left "+geometry.left+"px, right "+geometry.right+"px.");
+    }
+  }
+  await command("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+
   assert.equal(await evalPage("!document.getElementById('view-compare').hidden&&document.querySelectorAll('.decision-table tbody tr').length===6"),true);
   const decision=await evalPage("document.querySelector('.decision-banner').textContent");
   console.log("Actual synthetic fleet sizing (95% floor): "+decision);

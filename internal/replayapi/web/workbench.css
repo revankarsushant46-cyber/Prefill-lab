@@ -92,10 +92,10 @@ h1{font-size:clamp(1.45rem,2.15vw,2.2rem);letter-spacing:-.033em;margin:0;font-w
 /* Fleet-sizing workstation: one workflow stage visible at a time. */
 :root{font-size:16px;--ink:#162438;--sub:#46586d;--muted:#5c6c7f;--navy:#11253b;--ground:#eef1f5;--paper:#fff;--line:#d0d9e4;--line-soft:#e3e8ef;--accent:#1a56a4;--accent-dark:#164780;--pale:#e9f1fb;--good:#146249;--warn:#84500d;--bad:#9f3528;--radius:12px}
 body{min-width:320px;line-height:1.5}
-.topbar{height:64px;padding:0 max(24px,calc((100vw - 1420px)/2));border-bottom:1px solid #203b56}
+.topbar{height:64px;padding:0 clamp(16px,1.4vw,24px);border-bottom:1px solid #203b56}
 .brand{min-width:0}.brand strong{font-size:1.08rem}.brand span{font-size:.8125rem}
 .local-status{font-size:.8125rem}.text-link{font-size:.875rem}
-.workspace{padding:30px clamp(20px,3.3vw,54px) 50px;width:100%;max-width:1520px;margin-inline:auto}
+.workspace{padding:30px clamp(16px,1.4vw,24px) 50px;width:100%;max-width:none;margin-inline:0}
 .workspace-head{gap:24px;align-items:center;flex-direction:row}
 h1{font-size:2rem;font-weight:760;letter-spacing:-.035em}
 .workspace-head p{font-size:1rem;margin-top:5px;color:var(--sub)}
