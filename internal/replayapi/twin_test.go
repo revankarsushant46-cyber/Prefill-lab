@@ -90,3 +90,40 @@ func TestCalibrationFitAndResidual(t *testing.T){
 	r.URL.Path="/v1/calibrate"
 	code(t,call(h,r),422,"invalid_calibration")
 }
+
+func TestTwinStagePricesAndEffectiveKV(t *testing.T){
+	h:=makeHandler(t)
+	// Equal split fleets, only stage prices differ. Their timing must match;
+	// uniform $2 equivalents remain dominated by a cheaper effective fleet.
+	body:=strings.Replace(twinFixture,`"replicas":1`,`"replicas":1,"active_kv_tokens_per_replica":1`,1)
+	body=strings.Replace(body,`{"name":"A","replica_hourly_cost_microusd":100000000}`,`{"name":"A","replica_hourly_cost_microusd":2000000,"overrides":{"replicas":4,"prefill_replicas":1,"active_kv_tokens_per_replica":16}}`,1)
+	body=strings.Replace(body,`{"name":"B","replica_hourly_cost_microusd":50000000}`,`{"name":"B","prefill_hourly_cost_microusd":4000000,"decode_hourly_cost_microusd":1000000,"overrides":{"replicas":4,"prefill_replicas":1,"active_kv_tokens_per_replica":16}}`,1)
+	w:=call(h,twinRequest(body))
+	var got twinReport
+	if w.Code!=200||json.Unmarshal(w.Body.Bytes(),&got)!=nil||len(got.Conditions)!=2{
+		t.Fatalf("effective KV and stage pricing rejected: %d %s",w.Code,w.Body)
+	}
+	for _,c:=range got.Conditions{
+		a,b:=c.Scenarios[0],c.Scenarios[1]
+		if a.Result.SimulatedUS!=b.Result.SimulatedUS||b.HourlyMicrousd!=0||b.PrefillHourlyMicrousd!=4000000||b.DecodeHourlyMicrousd!=1000000||
+			!costDominates(b,a)||!b.Pareto||a.Pareto{
+			t.Fatalf("stage pool economics wrong: %+v %+v",a,b)
+		}
+	}
+	b:=got.Conditions[0].Scenarios[1]
+	// Explicit 36ms experiment, one $4 + three $1 pools = $7/h.
+	b.Result.SimulatedUS=36000;b.Result.SLOMet=1
+	if !fillCosts(&b)||b.CostMicrousd!=70||*b.CostPerSLO!=70{t.Fatalf("stage rate formula wrong: %+v",b)}
+	for _,bad:=range []string{
+		strings.Replace(body,`"prefill_hourly_cost_microusd":4000000,`,"",1),
+		strings.Replace(body,`"prefill_hourly_cost_microusd":4000000`,`"prefill_hourly_cost_microusd":4000000,"replica_hourly_cost_microusd":2000000`,1),
+		strings.Replace(body,`"decode_hourly_cost_microusd":1000000`,`"decode_hourly_cost_microusd":0`,1),
+		strings.Replace(body,`"prefill_replicas":1,"active_kv_tokens_per_replica":16}}]}`,`"prefill_replicas":0,"active_kv_tokens_per_replica":16}}]}`,1),
+	}{
+		code(t,call(h,twinRequest(bad)),422,"invalid_fleets")
+	}
+	infeasible:=strings.Replace(body,`"active_kv_tokens_per_replica":16`,`"active_kv_tokens_per_replica":1`,1)
+	code(t,call(h,twinRequest(infeasible)),422,"infeasible_fleet")
+	// The base is still the effective replay configuration outside Twin.
+	code(t,call(h,request(`{"trace":[`+row+`],"config":{"active_kv_tokens_per_replica":1}}`)),422,"invalid_trace")
+}

@@ -201,9 +201,12 @@ The envelope uses the same `trace`, base `config`, `policies`, and
   the first arrival, preserving request order, token lengths and prefix
   relationships. This is a compressed counterfactual workload (not a
   guarantee of exactly double throughput or a recorded production burst).
-- `fleets`: 1–4 named fleet options with required
-  `replica_hourly_cost_microusd` (1 to 100,000,000, supplied by the
-  operator), and optional `overrides` that adjust replicas, prefill split,
+- `fleets`: 1–4 named fleet options with an operator-supplied price
+  (1 to 100,000,000 micro-USD per replica-hour). Supply either
+  `replica_hourly_cost_microusd` for a uniform fleet, or both
+  `prefill_hourly_cost_microusd` and `decode_hourly_cost_microusd`
+  for split serving. The two price formats are mutually exclusive.
+  Optional `overrides` that adjust replicas, prefill split,
   batch/cache/KV capacity, bypass, prefill budget, compute timing or
   transfer throughput/latency. Workload block size and SLO thresholds
   remain fixed. Reduced replicas model **sustained unavailable capacity**,
@@ -211,8 +214,8 @@ The envelope uses the same `trace`, base `config`, `policies`, and
 
 Conditions × fleets × policies must total at most 32 scenarios, with the
 same combined token-work, body, trace, concurrency and deadline bounds.
-A configuration that cannot admit an entire request under its active KV
-reservation is rejected before any replay. The service does not invent
+A candidate fleet that cannot admit an entire request under its effective active KV
+reservation is rejected before any replay. The base config is a template, not a separate candidate. The service does not invent
 results for infeasible plans.
 
 The response reports each condition's transformed workload fingerprint, full
