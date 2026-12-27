@@ -131,7 +131,7 @@ function payload() {
       throw new Error(f.name+" cannot fit at least one whole request in its active KV reservation.");
     }
   }
-  const config={prefill_tokens_per_second:readNumber("prefill-rate",1,1000000000),
+  const config={prefill_tokens_per_second:readNumber("prefill-rate",1,1000000000),mixed_prefill_tokens_per_step:readNumber("mixed-prefill-budget",0,768),
     step_overhead_us:readNumber("overhead",0,1000000000),decode_step_us:readNumber("decode-step",1,1000000000),
     ttft_target_us:readNumber("ttft-slo",1,1000000)*1000,e2e_target_us:readNumber("e2e-slo",1,1000000)*1000,
     tpot_target_us:readNumber("tpot-slo",0,1000000000),worst_gap_target_us:readNumber("worst-gap-slo",0,1000000000),kv_fit_routing:$("kv-fit-routing").checked?1:0};
@@ -303,6 +303,7 @@ function renderCondition(i){
   }
   table.append(tbody);const wrap=element("div",null,"table-wrap");wrap.append(table);body.append(wrap);
   renderSLOEvidence(body,condition);
+  renderPacingEvidence(body,condition);
   renderMemoryEvidence(body,condition);
   if(condition.transformed_burst_window)renderPhaseEvidence(body,condition);
   $("fingerprint").textContent="Source replay SHA-256: "+state.report.source_replay_sha256+" · Condition: "+condition.replay_input_sha256;
@@ -322,6 +323,27 @@ function renderSLOEvidence(body,condition){
     if(!b)continue;
     const tr=element("tr",null,s.pareto?"frontier-row":"");
     ["#"+s.id+" "+s.fleet+" · "+r.policy,fmt(b.any)+" / "+fmt(r.requests),fmt(b.ttft),fmt(b.end_to_end),fmt(b.tpot),fmt(b.worst_gap??0),fmt(b.multiple)].forEach(v=>tr.append(element("td",v)));
+    rows.append(tr);
+  }
+  table.append(rows);
+  const wrap=element("div",null,"table-wrap");wrap.append(table);section.append(wrap);body.append(section);
+}
+function renderPacingEvidence(body,condition){
+  const section=element("section",null,"memory-evidence");
+  section.append(element("h3","Mixed-batch streaming diagnostics"));
+  section.append(element("p","For colocated serving, the optional mixed prefill cap prioritizes token cadence when a replica has active decoding and new prefill work. This can trade prompt delay for shorter streaming gaps; separate prefill and decode pools are unaffected.","chart-note"));
+  const table=element("table",null,"pacing-table");
+  table.setAttribute("aria-label","Streaming pacing and mixed batch diagnostics");
+  const head=element("thead"),hr=element("tr");
+  ["Fleet · policy","p95 TPOT","p95 worst gap","Mixed iterations","Capped mixed iterations","Mixed cap"].forEach(label=>{const th=element("th",label);th.scope="col";hr.append(th)});
+  head.append(hr);table.append(head);
+  const rows=element("tbody");
+  for(const s of condition.scenarios){
+    const r=s.result,t=r.token_spacing,split=r.split;
+    const tr=element("tr",null,s.pareto?"frontier-row":"");
+    ["#"+s.id+" "+s.fleet+" · "+r.policy,t?ms(t.tpot.p95_us):"N/A",t?ms(t.worst_inter_token_gap.p95_us):"N/A",
+     split?"N/A":fmt(r.mixed_batch_steps??0),split?"N/A":fmt(r.mixed_prefill_limited_steps??0),
+     split?"N/A":s.config.mixed_prefill_tokens_per_step?fmt(s.config.mixed_prefill_tokens_per_step)+(s.config.mixed_prefill_tokens_per_step===1?" token":" tokens"):"Off"].forEach(v=>tr.append(element("td",v)));
     rows.append(tr);
   }
   table.append(rows);
@@ -392,7 +414,7 @@ $("coverage-floor").addEventListener("input",renderDecision);
 $("case-reset").addEventListener("click",()=>{
   state.trace=demoTrace();
   for(const [i,f] of fleetDefaults.entries()){for(const [key] of numericFields)$("fleet-"+i+"-"+key).value=f[key];renderDiagram($("fleet-list").children[i],i);}
-  const defaults={"prefill-rate":24000,"overhead":250,"decode-step":1000,"ttft-slo":250,"e2e-slo":3000,"tpot-slo":0,"worst-gap-slo":0,"window-start":100,"window-end":300,"coverage-floor":95,"stress-prefill":70,"stress-decode":150,"stress-fabric":50};
+  const defaults={"prefill-rate":24000,"mixed-prefill-budget":0,"overhead":250,"decode-step":1000,"ttft-slo":250,"e2e-slo":3000,"tpot-slo":0,"worst-gap-slo":0,"window-start":100,"window-end":300,"coverage-floor":95,"stress-prefill":70,"stress-decode":150,"stress-fabric":50};
   for(const [id,val] of Object.entries(defaults))$(id).value=val;
   $("kv-fit-routing").checked=false;$("localized").checked=false;$("window-options").hidden=true;
   $("timing-stress").checked=false;$("timing-stress-options").hidden=true;

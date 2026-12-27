@@ -126,6 +126,26 @@ analytic case, tokens emitted at 11, 21 and 27 µs have TPOT 8 µs and
 worst gap 10 µs. A 9 µs worst-gap SLO rejects that request even if its
 8 µs TPOT target passes.
 
+## Decode-paced mixed prefill scheduling
+
+The optional `-mixed-prefill-budget` (configuration
+`mixed_prefill_tokens_per_step`, Configure → Model timing) caps the
+prefill work in colocated iterations that also produce decode tokens.
+Zero inherits the regular budget; a positive cap cannot exceed that
+budget. Prefill-only and decode-only split stages are unchanged. The
+same selected work determines both elapsed iteration time and token
+consumption; arrivals cannot retroactively change an in-progress step.
+Results report mixed iterations and those actually limited. Compare
+shows these alongside per-request TPOT and worst-gap percentiles.
+
+In the two-request analytic mixed-prefill fixture, the baseline first
+response emits at 11, 21 and 27 µs (worst gap 10 µs), while a one-token
+mixed cap emits at 11, 18 and 25 µs (worst gap 7 µs). The second response
+then completes at 34 rather than 27 µs: a genuine scheduling tradeoff,
+not an unconditional speedup. With an 8 µs worst-gap SLO the first
+request moves from failure to passing. These are virtual-clock
+model expectations, not GPU measurements.
+
 ## Committed-KV fit routing
 
 Enable `-kv-fit-routing 1` (API/Twin config `kv_fit_routing: 1`, or

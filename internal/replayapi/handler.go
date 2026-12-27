@@ -414,7 +414,7 @@ func parseConfigurations(raw json.RawMessage, base sim.Config) ([]sim.Config, *a
 		return bad("invalid_configurations", "sweep requires a nonempty configurations array")
 	}
 	allowed := map[string]bool{
-		"batch_size": true, "prefill_tokens_per_step": true,
+		"batch_size": true, "prefill_tokens_per_step": true, "mixed_prefill_tokens_per_step":true,
 		"kv_bypass_limit": true, "kv_fit_routing":true, "prefill_replicas": true,
 		"active_kv_tokens_per_replica":true,"prefill_active_kv_tokens_per_replica":true,"decode_active_kv_tokens_per_replica":true,
 	}

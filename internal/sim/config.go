@@ -25,6 +25,7 @@ type Config struct {
 	KVFitRouting     int   `json:"kv_fit_routing,omitempty"`
 	BlockTokens      int   `json:"block_tokens"`
 	PrefillBudget    int   `json:"prefill_tokens_per_step"`
+	MixedPrefillBudget int `json:"mixed_prefill_tokens_per_step,omitempty"`
 	PrefillPerSecond int64 `json:"prefill_tokens_per_second"`
 	StepOverheadUS   int64 `json:"step_overhead_us"`
 	DecodeStepUS     int64 `json:"decode_step_us"`
@@ -63,6 +64,7 @@ func (c Config) Validate() error {
 		{"KV fit routing (0 off, 1 on)", int64(c.KVFitRouting), 1, 0},
 		{"block tokens", int64(c.BlockTokens), 4096, 1},
 		{"prefill budget", int64(c.PrefillBudget), 1_048_576, 1},
+		{"mixed prefill budget (0 inherits)", int64(c.MixedPrefillBudget), int64(c.PrefillBudget), 0},
 		{"prefill tokens per second", c.PrefillPerSecond, 1_000_000_000, 1},
 		{"step overhead (µs)", c.StepOverheadUS, 1_000_000_000, 0},
 		{"decode step duration (µs)", c.DecodeStepUS, 1_000_000_000, 1},

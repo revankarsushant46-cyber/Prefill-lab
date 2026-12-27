@@ -44,6 +44,7 @@ type replica struct {
 	kvReserved  int64
 	kvPending   int64
 	finish      int64
+	stepPrefillBudget int
 	busy, ready bool
 }
 
@@ -386,6 +387,17 @@ func (f *fleet) startStep(w *replica, now int64) error {
 		prefill = min(f.config.PrefillBudget, prefill+s.prefill)
 		decoding = decoding || s.prefill == 0
 	}
+	// A mixed iteration can prioritize streaming cadence by limiting
+	// new prefill work. Store the exact selected work for finishStep;
+	// arrivals during this iteration cannot change its token budget.
+	if w.stage == colocated && decoding && prefill > 0 {
+		f.metrics.result.MixedBatchSteps++
+		if f.config.MixedPrefillBudget > 0 && prefill > f.config.MixedPrefillBudget {
+			prefill = f.config.MixedPrefillBudget
+			f.metrics.result.MixedPrefillLimitedSteps++
+		}
+	}
+	w.stepPrefillBudget = prefill
 	// Round up prefill time to a whole microsecond.
 	duration := f.config.StepOverheadUS +
 		(int64(prefill)*1_000_000+f.config.PrefillPerSecond-1)/f.config.PrefillPerSecond
@@ -418,7 +430,7 @@ func (f *fleet) startStep(w *replica, now int64) error {
 
 func (f *fleet) finishStep(w *replica, now int64) error {
 	w.busy = false
-	budget := f.config.PrefillBudget
+	budget := w.stepPrefillBudget
 	kept := w.active[:0]
 	for _, s := range w.active {
 		if s.prefill > 0 {
