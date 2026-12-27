@@ -1,8 +1,130 @@
+<div align="center">
+
 # Prefill Lab
 
-Prefill Lab replays LLM inference traffic against a simulated GPU replica pool. It measures when routing to a warm prefix cache improves time to first token, and when the queue at that replica costs more than the cache saves.
+**Explore LLM inference routing before you rent the GPUs.**
 
-An inference gateway can use both replica load and prefix-cache state when picking an endpoint. Prefill Lab lets you vary traffic, cache size, and fleet capacity on the same seeded or recorded trace. Each replay starts with empty caches and runs through the last completion. [Kubernetes Gateway API Inference Extension](https://github.com/kubernetes-sigs/gateway-api-inference-extension) · [NVIDIA Dynamo router design](https://docs.nvidia.com/dynamo/latest/knowledge-base/modular-components/router/router-design)
+A deterministic discrete-event simulator for prefix caching, scheduling, KV memory pressure, colocated and split serving, and latency/goodput tradeoffs.
+
+[![CI](https://github.com/revankarsushant46-cyber/prefill-lab/actions/workflows/ci.yml/badge.svg)](https://github.com/revankarsushant46-cyber/prefill-lab/actions/workflows/ci.yml)
+![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)
+![Model](https://img.shields.io/badge/model-virtual%20clock-475569)
+
+[Quick start](#quick-start) · [Replay API](#local-replay-api) · [Configuration sweeps](#search-configuration-tradeoffs) · [Architecture](#system-design) · [Tests](#verify)
+
+</div>
+
+> **What it is:** a reproducible planning and experimentation tool, with a
+> CLI and a bounded authenticated local HTTP integration. It runs a model of
+> inference scheduling, not an LLM, an actual GPU load test, or a deployed
+> multi-tenant SaaS. Calibrate timings to your own measurements before using
+> the results to make infrastructure decisions.
+
+## Why Prefill Lab?
+
+A warm prefix cache can save prefill work, but a congested warm replica may
+still deliver the first token later than an idle cold replica. Prefill Lab
+allows you to replay the exact same input under several policies and
+configuration choices, making such tradeoffs inspectable.
+
+| Explore | Measure |
+| --- | --- |
+| Four deterministic routing policies | TTFT, queue and E2E p50/p95/p99 |
+| LRU prefix reuse and bounded KV admission | Reuse, evictions, peak reservation and backfill |
+| Colocated vs split prefill/decode | KV transfers, stage queues and utilization |
+| Configuration grids and Pareto frontiers | SLO goodput and token pacing |
+| Normalized workload fingerprints | Reproducible input identity across CLI/API |
+
+## Quick start
+
+Go 1.25+; the simulator and HTTP server use the Go standard library.
+
+```sh
+git clone https://github.com/revankarsushant46-cyber/prefill-lab.git
+cd prefill-lab
+go run ./cmd/prefill-lab -requests 1000 -seed 42
+go run ./cmd/prefill-lab -trace examples/traffic.jsonl -fingerprint -format json
+```
+
+The CLI uses an in-memory virtual clock and starts each replay with empty
+caches. No GPU, model credentials, external provider, or database is
+required. [Inference Gateway API](https://github.com/kubernetes-sigs/gateway-api-inference-extension) · [NVIDIA Dynamo router design](https://docs.nvidia.com/dynamo/latest/knowledge-base/modular-components/router/router-design)
+
+## Local replay API
+
+Integrate the exact same simulation engine with your own dashboard, CI
+runner or experiment orchestrator. The server listens **only** on a numeric
+loopback IP and requires an operator-supplied bearer token. It does not
+persist traces, execute a shell, invoke providers or access arbitrary files.
+
+On a POSIX shell, create a fresh local credential and start the server:
+
+```sh
+export PREFILL_LAB_API_TOKEN="$(openssl rand -hex 32)"
+go run ./cmd/prefill-api
+```
+
+In PowerShell 7:
+
+```powershell
+$env:PREFILL_LAB_API_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+go run ./cmd/prefill-api
+```
+
+In another terminal with the same operator token securely set in its
+environment, send the included [analytic request fixture](examples/replay-api.json).
+The following shell example uses the existing environment variable; do not
+copy the credential into a repository or share it in logs.
+
+```sh
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/v1/replay \
+  -H "Authorization: Bearer $PREFILL_LAB_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @examples/replay-api.json
+```
+
+PowerShell 7 equivalent:
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:8080/v1/replay -Method Post `
+  -Headers @{ Authorization = "Bearer $env:PREFILL_LAB_API_TOKEN" } `
+  -ContentType 'application/json' -InFile examples/replay-api.json
+```
+
+| Endpoint | Contract |
+| --- | --- |
+| `GET /healthz` | Minimal liveness, no credentials or config disclosed |
+| `POST /v1/replay` | Authenticated JSON object: `trace` (array of the same records accepted by JSONL), optional `config` (numeric overrides of the CLI defaults), `policies` (1–4 distinct names, defaults to all four), optional `expected_replay_sha256` |
+| Successful replay | Schema version 1, effective config, virtual-clock model label, normalized replay SHA-256, and complete ordered results |
+| Rejected replay | JSON `error` and `detail`; no partial metrics |
+
+The included two-request fixture produces model-expected p95 completion
+latency of 15 µs for each policy with identical ten-token peak reservations.
+It is a deterministic virtual-clock regression, **not GPU performance**.
+
+The service bounds each body to 2 MiB, 1,024 trace records, 65,536 prefix
+entries and one million combined prompt/output tokens across policies. It
+caps a scenario to 16 replicas, batch size 128 and 8,192 reusable cache
+blocks per replica. It rejects excess concurrency with HTTP 429 instead
+of queueing unbounded work (default two active requests; `-concurrent`
+accepts 1–4). `-deadline` defaults to 15s with a 30s maximum, and request
+and header reads have separate timeouts. These are conservative admission
+limits, not a measured memory or throughput guarantee.
+
+Status codes: 401 missing/incorrect token, 409 input fingerprint mismatch,
+413 oversized body, 415 unsupported media/encoding, 422 malformed or
+out-of-range experiment, 429 busy, 504 cancelled/deadline. Results are
+noncacheable and don't include source records. The CLI and API share one
+versioned normalized fingerprint implementation. Separate replays cannot
+share cache or request state.
+
+**Deployment boundary.** This implementation is for trusted loopback
+clients. It does not implement TLS, public identity/organizations, per-user
+quotas, durable experiment storage, billing, background jobs, or public
+internet isolation. Do not expose it using a tunnel or reverse proxy without
+designing those controls. Use the CLI for larger local experiments. Python,
+JavaScript or Go clients can consume the versioned JSON responses directly.
 
 ## What a request goes through
 

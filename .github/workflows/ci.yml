@@ -23,6 +23,7 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - run: go build ./cmd/prefill-lab
+      - run: go build ./cmd/prefill-api
       - run: go run ./cmd/prefill-lab -trace examples/traffic.jsonl -policies balanced -format json
       - run: go run ./cmd/prefill-lab -requests 128 -policies balanced -splits 0,2 -format table
       - if: runner.os == 'Linux'
