@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"prefill-lab/internal/experiment"
 	"prefill-lab/internal/sim"
 	"prefill-lab/internal/workload"
 )
@@ -29,6 +30,8 @@ const (
 	MaxReplicas    = 16
 	MaxBatch       = 128
 	MaxCacheBlocks = 8192
+	MaxConfigurations = 8
+	MaxSweepScenarios = 32
 )
 
 type Handler struct {
@@ -85,6 +88,7 @@ func (h *Handler) authorized(r *http.Request) bool {
 
 type replayRequest struct {
 	Config sim.Config
+	Configurations []sim.Config
 	Trace  []sim.Request
 	Policies []sim.Policy
 	Expected string
@@ -99,13 +103,25 @@ type replayResponse struct {
 	Results       []sim.Result `json:"results"`
 }
 
+type sweepResponse struct {
+	SchemaVersion int                   `json:"schema_version"`
+	Model         string                `json:"model"`
+	Kind          string                `json:"kind"`
+	Fingerprint   string                `json:"replay_input_sha256"`
+	HashScope     string                `json:"replay_input_hash_scope"`
+	Objectives    []string              `json:"pareto_objectives"`
+	Scenarios     []experiment.Scenario `json:"scenarios"`
+	Frontier      []int                 `json:"frontier_ids"`
+}
+
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/healthz" && r.Method == http.MethodGet && r.URL.RawQuery == "" {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		return
 	}
-	if r.URL.Path != "/v1/replay" {
-		fail(w, http.StatusNotFound, "not_found", "use POST /v1/replay")
+	isSweep := r.URL.Path == "/v1/sweep"
+	if r.URL.Path != "/v1/replay" && !isSweep {
+		fail(w, http.StatusNotFound, "not_found", "use POST /v1/replay or /v1/sweep")
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -152,7 +168,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	req, problem := parse(ctx, body)
+	req, problem := parse(ctx, body, isSweep)
 	if ctx.Err() != nil {
 		fail(w, http.StatusGatewayTimeout, "replay_cancelled", "request deadline or cancellation reached")
 		return
@@ -170,28 +186,47 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "fingerprint_mismatch", "replay input does not match expected SHA-256")
 		return
 	}
-	// Execute in request order with fresh caches; no shared state or partial
-	// responses. Per-call concurrency is serial to keep the process bound.
-	out := replayResponse{
-		SchemaVersion: 1, Model: "virtual_clock_simulation",
-		Config: req.Config, Fingerprint: hash, HashScope: workload.ReplayHashScope,
-		Results: make([]sim.Result, 0, len(req.Policies)),
-	}
-	for _, policy := range req.Policies {
-		result, err := sim.Replay(ctx, req.Config, req.Trace, policy)
-		if err != nil {
-			if ctx.Err() != nil {
-				fail(w, http.StatusGatewayTimeout, "replay_cancelled", "request deadline or cancellation reached")
-			} else {
-				fail(w, http.StatusInternalServerError, "replay_failed", "simulator could not complete the request")
+	// All configurations and policies replay independently in caller order.
+	// One slot and one deadline cover the entire experiment, with no queue.
+	results := make([]experiment.Scenario, 0, len(req.Configurations)*len(req.Policies))
+	for _, config := range req.Configurations {
+		for _, policy := range req.Policies {
+			result, err := sim.Replay(ctx, config, req.Trace, policy)
+			if err != nil {
+				if ctx.Err() != nil {
+					fail(w, http.StatusGatewayTimeout, "replay_cancelled", "request deadline or cancellation reached")
+				} else {
+					fail(w, http.StatusInternalServerError, "replay_failed", "simulator could not complete the request")
+				}
+				return
 			}
-			return
+			results = append(results, experiment.Scenario{ID: len(results)+1, Config: config, Result: result})
 		}
-		out.Results = append(out.Results, result)
 	}
 	if ctx.Err() != nil {
 		fail(w, http.StatusGatewayTimeout, "replay_cancelled", "request deadline or cancellation reached")
 		return
+	}
+	if isSweep {
+		frontier := experiment.ParetoFrontier(results)
+		if ctx.Err() != nil {
+			fail(w, http.StatusGatewayTimeout, "replay_cancelled", "request deadline or cancellation reached")
+			return
+		}
+		writeJSON(w, http.StatusOK, sweepResponse{
+			SchemaVersion: 1, Model: "virtual_clock_simulation", Kind: "configuration_sweep",
+			Fingerprint: hash, HashScope: workload.ReplayHashScope, Scenarios: results,
+			Frontier: frontier, Objectives: experiment.Objectives(results),
+		})
+		return
+	}
+	out := replayResponse{
+		SchemaVersion: 1, Model: "virtual_clock_simulation", Config: req.Config,
+		Fingerprint: hash, HashScope: workload.ReplayHashScope,
+		Results: make([]sim.Result, 0, len(results)),
+	}
+	for _, scenario := range results {
+		out.Results = append(out.Results, scenario.Result)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -229,14 +264,18 @@ func strictObject(data []byte, allowed map[string]bool) (map[string]json.RawMess
 	return out, nil
 }
 
-func parse(ctx context.Context, body []byte) (replayRequest, *apiError) {
+func parse(ctx context.Context, body []byte, isSweep bool) (replayRequest, *apiError) {
 	req := replayRequest{Config: sim.DefaultConfig(), Policies: sim.Policies()}
 	bad := func(code, detail string) (replayRequest, *apiError) {
 		return replayRequest{}, &apiError{http.StatusUnprocessableEntity, code, detail}
 	}
-	fields, err := strictObject(body, map[string]bool{
+	allowedFields := map[string]bool{
 		"trace": true, "config": true, "policies": true, "expected_replay_sha256": true,
-	})
+	}
+	if isSweep {
+		allowedFields["configurations"] = true
+	}
+	fields, err := strictObject(body, allowedFields)
 	if err != nil || fields["trace"] == nil {
 		return bad("invalid_request", "expected one JSON object with a trace array and supported fields")
 	}
@@ -279,6 +318,17 @@ func parse(ctx context.Context, body []byte) (replayRequest, *apiError) {
 			return bad("invalid_fingerprint", "expected SHA-256 must be a 64-character hexadecimal string")
 		}
 	}
+	req.Configurations = []sim.Config{req.Config}
+	if isSweep {
+		var issue *apiError
+		req.Configurations, issue = parseConfigurations(fields["configurations"], req.Config)
+		if issue != nil {
+			return replayRequest{}, issue
+		}
+		if len(req.Configurations)*len(req.Policies) > MaxSweepScenarios {
+			return bad("sweep_limit", "at most 32 configuration-policy scenarios")
+		}
+	}
 	// Keep trace records as raw bytes rather than decoding and re-encoding
 	// tenant strings. The existing JSONL compiler performs strict Unicode,
 	// field and ordering validation and interns per-tenant prefixes.
@@ -314,7 +364,7 @@ func parse(ctx context.Context, body []byte) (replayRequest, *apiError) {
 	}
 	// A request can have many output tokens, so request count alone is not
 	// a computation bound. Sum a conservative token-work upper budget.
-	budget := int64(MaxReplayTokens / len(req.Policies))
+	budget := int64(MaxReplayTokens / (len(req.Policies)*len(req.Configurations)))
 	var tokens int64
 	for _, r := range req.Trace {
 		n := int64(r.Prompt) + int64(r.Output)
@@ -323,8 +373,50 @@ func parse(ctx context.Context, body []byte) (replayRequest, *apiError) {
 		}
 		tokens += n
 		if tokens > budget {
-			return bad("work_limit", "combined prompt/output tokens across policies exceed one million")
+			return bad("work_limit", "combined prompt/output tokens across all scenarios exceed one million")
 		}
 	}
 	return req, nil
+}
+
+func parseConfigurations(raw json.RawMessage, base sim.Config) ([]sim.Config, *apiError) {
+	bad := func(code, detail string) ([]sim.Config, *apiError) {
+		return nil, &apiError{http.StatusUnprocessableEntity, code, detail}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	start, err := dec.Token()
+	if err != nil || start != json.Delim('[') {
+		return bad("invalid_configurations", "sweep requires a nonempty configurations array")
+	}
+	allowed := map[string]bool{
+		"batch_size": true, "prefill_tokens_per_step": true,
+		"kv_bypass_limit": true, "prefill_replicas": true,
+	}
+	var configs []sim.Config
+	seen := make(map[sim.Config]bool)
+	for dec.More() {
+		if len(configs) >= MaxConfigurations {
+			return bad("sweep_limit", "at most 8 configurations")
+		}
+		var overrides json.RawMessage
+		if dec.Decode(&overrides) != nil {
+			return bad("invalid_configurations", "invalid configuration object")
+		}
+		cfg := base
+		if _, err := strictObject(overrides, allowed); err != nil || json.Unmarshal(overrides, &cfg) != nil {
+			return bad("invalid_configurations", "sweep overrides may only change batch_size, prefill_tokens_per_step, kv_bypass_limit or prefill_replicas")
+		}
+		if cfg.Validate() != nil || cfg.BatchSize > MaxBatch {
+			return bad("invalid_configurations", "configuration override out of range or inconsistent")
+		}
+		if seen[cfg] {
+			return bad("duplicate_configuration", "each effective scenario configuration must be distinct")
+		}
+		seen[cfg] = true
+		configs = append(configs, cfg)
+	}
+	if _, err := dec.Token(); err != nil || len(configs) == 0 {
+		return bad("invalid_configurations", "sweep requires a nonempty configurations array")
+	}
+	return configs, nil
 }

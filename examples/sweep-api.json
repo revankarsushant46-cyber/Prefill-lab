@@ -1,0 +1,38 @@
+{
+  "trace": [
+    {
+      "arrival_us": 0,
+      "tenant": "demo",
+      "prefix_blocks": [],
+      "prompt_tokens": 4,
+      "output_tokens": 1
+    },
+    {
+      "arrival_us": 0,
+      "tenant": "demo",
+      "prefix_blocks": [],
+      "prompt_tokens": 4,
+      "output_tokens": 1
+    }
+  ],
+  "config": {
+    "replicas": 1,
+    "prefill_tokens_per_step": 8,
+    "prefill_tokens_per_second": 1000000,
+    "step_overhead_us": 1,
+    "decode_step_us": 5,
+    "cache_blocks_per_replica": 0
+  },
+  "policies": [
+    "round-robin",
+    "balanced"
+  ],
+  "configurations": [
+    {
+      "batch_size": 1
+    },
+    {
+      "batch_size": 2
+    }
+  ]
+}
