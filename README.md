@@ -79,6 +79,28 @@ real headless Chrome run with synthetic data, including desktop and mobile
 layout overflow, uploaded trace pseudonyms, calibration and actual report
 rendering. The browser job also attaches a rendered demo screenshot.
 
+## Fleet sizing example
+
+The visual workstation presents three stages: Scenario (synthetic trace,
+arrival pressure and routing), Configure (nominal, sustained-capacity-loss
+and split serving fleet options, with editable costs and service objectives),
+and Compare. The built-in example compares an 8-replica colocated fleet
+against 6 available replicas and 4+4 split serving using 96 synthetic metadata
+records. Choose **Load sizing example**, then **Run experiment** to reproduce
+the comparison. The decision panel uses the same model's actual compliance
+counts in each condition; a fixed fleet/policy qualifies only if its coverage
+meets the chosen floor in every condition. Among those qualifying plans, it
+finds the exact minimum worst-condition modeled cost per SLO-compliant
+request (integer rationals; rounded display cannot break ties). This is a
+conservative planning criterion, not a hardware guarantee, cloud bill,
+probabilistic forecast or measured service performance. The tested synthetic
+example (two policies, normal and 2× traffic, 95% coverage) qualified six
+of six plans and selected six replicas with least-work routing at a rounded
+worst-condition modeled cost of $0.000018 per compliant request. This result
+is specific to the included synthetic inputs and pricing assumptions. No qualifying
+plans means no recommendation. Adjust the coverage floor on the completed
+report without rerunning; raw JSON export preserves the original engine report.
+
 ## Browser-local WebAssembly edition
 
 Build the same Go simulator as a static browser worker (Go 1.25+, Bash):

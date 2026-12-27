@@ -57,7 +57,7 @@ try{
   const [,port]=await outputMatch(server,/listening on http:\/\/127\.0\.0\.1:(\d+)/,"local API");
   let pagePort=port;
   if(browserDir){
-    const files=new Map([["/","index.html"],["/assets/workbench.css","assets/workbench.css"],["/assets/workbench.mjs","assets/workbench.mjs"],["/assets/trace.mjs","assets/trace.mjs"],["/assets/browser-worker.js","assets/browser-worker.js"],["/assets/wasm_exec.js","assets/wasm_exec.js"],["/assets/prefill.wasm","assets/prefill.wasm"]]);
+    const files=new Map([["/","index.html"],["/assets/workbench.css","assets/workbench.css"],["/assets/workbench.mjs","assets/workbench.mjs"],["/assets/trace.mjs","assets/trace.mjs"],["/assets/decision.mjs","assets/decision.mjs"],["/assets/browser-worker.js","assets/browser-worker.js"],["/assets/wasm_exec.js","assets/wasm_exec.js"],["/assets/prefill.wasm","assets/prefill.wasm"]]);
     staticServer=createServer(async(req,res)=>{
       const file=files.get(req.url);
       if(req.method!=="GET"||!file){res.writeHead(404);res.end();return}
@@ -92,6 +92,13 @@ try{
   await command("Page.navigate",{url:"http://127.0.0.1:"+pagePort+"/"});
   await waitPage("document.readyState==='complete'&&document.querySelectorAll('.fleet').length===3","workbench startup");
   assert.equal(await evalPage("document.getElementById('record-count').textContent"),"96");
+  assert.equal(await evalPage("document.querySelector('#trace-chart svg').getAttribute('aria-label').includes('16 equal time bins')"),true);
+  assert.equal(await evalPage("!document.getElementById('view-scenario').hidden&&document.getElementById('view-configure').hidden"),true);
+  await click("case-reset");
+  const scenarioShot=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-scenario.png"),Buffer.from(scenarioShot.data,"base64"));
+  await evalPage("document.querySelector('.workflow [data-view=configure]').click()");
+  assert.equal(await evalPage("!document.getElementById('view-configure').hidden&&document.getElementById('view-scenario').hidden"),true);
+  const configureShot=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-configure.png"),Buffer.from(configureShot.data,"base64"));
   if(browserDir){
     assert.equal(await evalPage("document.getElementById('token').hidden"),true);
     // Exact semantic parity with the native handler on an authenticated
@@ -108,20 +115,33 @@ try{
   await click("run");
   await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')","demo twin replay");
   assert.equal(await evalPage("document.querySelectorAll('#result-body tbody tr').length"),6);
+  assert.equal(await evalPage("!document.getElementById('view-compare').hidden&&document.querySelectorAll('.decision-table tbody tr').length===6"),true);
+  const decision=await evalPage("document.querySelector('.decision-banner').textContent");
+  console.log("Actual synthetic fleet sizing (95% floor): "+decision);
+  const beforeRequests=requests.length;
+  await value("coverage-floor","100");
+  assert.ok(await evalPage("document.querySelector('.decision-banner').textContent.includes('100%')"));
+  assert.equal(requests.length,beforeRequests,"re-evaluate coverage without replay");
+  await value("coverage-floor","95");
   assert.ok(await evalPage("document.querySelector('svg.chart')!==null&&document.getElementById('fingerprint').textContent.includes('SHA-256')"));
   await evalPage("document.getElementById('conditions').children[1].click()");
   assert.equal(await evalPage("document.querySelector('#result-body table').getAttribute('aria-label')"),"2× arrival pressure simulated results");
   assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true);
+  await evalPage("document.querySelector('.workflow [data-view=scenario]').click()");
   await click("localized");
   await click("run");
   await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')&&document.querySelector('.phase-table')!==null","localized burst workbench");
   assert.equal(await evalPage("document.querySelectorAll('.phase-table tbody tr').length"),6);
   await evalPage("document.getElementById('conditions').children[1].click()");
   assert.ok(await evalPage("document.querySelector('.phase-evidence').textContent.includes('200 ms')"));
+  assert.equal(await evalPage("[...document.querySelectorAll('.point-label')].some(el=>el.textContent.includes(', '))"),true,"near-coincident chart labels group");
   assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true);
   const shot=await command("Page.captureScreenshot",{format:"png",fromSurface:true});
   await writeFile(screenshot,Buffer.from(shot.data,"base64"));
+  await evalPage("document.querySelector('.results').scrollIntoView({block:'start',behavior:'instant'})");
+  const chartShot=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-chart.png"),Buffer.from(chartShot.data,"base64"));
 
+  await evalPage("document.querySelector('.workflow [data-view=scenario]').click()");
   await click("localized"); // restore whole-trace mode for the tiny imported fixture
   const syntheticFile=join(directory,"fixture.jsonl");
   await writeFile(syntheticFile,
@@ -143,7 +163,7 @@ try{
     assert.equal(JSON.stringify(submitted).includes("synthetic-private-name"),false);
   }
 
-  await evalPage("document.querySelector('.calibration summary').click()");
+  await evalPage("document.querySelector('.workflow [data-view=configure]').click();document.querySelector('.advanced-config summary').click();document.querySelector('.calibration summary').click()");
   await value("prefill-samples","10,20\n20,30\n30,40");
   await value("decode-samples","15,15,15");
   await click("fit");
@@ -153,9 +173,16 @@ try{
   assert.equal(await evalPage("document.getElementById('overhead').value"),"10");
   assert.equal(await evalPage("document.getElementById('decode-step').value"),"5");
   await command("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
-  assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true);
+  for(const view of ["scenario","configure","compare"]){
+    await evalPage("document.querySelector('.workflow [data-view="+view+"]').click()");
+    assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true,view+" width");
+  }
+  const mobileShot=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-mobile.png"),Buffer.from(mobileShot.data,"base64"));
+  await evalPage("document.querySelector('.decision-banner').scrollIntoView({block:'center',behavior:'instant'})");
+  const mobileResult=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-mobile-result.png"),Buffer.from(mobileResult.data,"base64"));
   assert.equal(errors.length,0,errors.join("\n"));
   if(browserDir){
+    await evalPage("document.querySelector('.workflow [data-view=configure]').click()");
     await value("fleet-2-prefillPrice","4");await value("fleet-2-price","1");await click("run");
     await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')","stage-scoped pricing run");
     // Cancellation occurs synchronously before the worker can report.

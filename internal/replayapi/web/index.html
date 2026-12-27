@@ -12,19 +12,46 @@
 <a class="skip" href="#workspace">Skip to workspace</a>
 <header class="topbar">
   <div class="brand"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M5 10h12v7H5zM10 19h17v7H10zM19 5h8v11h-8z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><div><strong>Prefill Lab</strong><span>Infrastructure twin</span></div></div>
-  <span class="local-status"><span></span> <span id="runtime-label" class="runtime-label">Local, virtual-clock model</span></span>
-  <a class="text-link" href="#model-notes">Model assumptions</a>
+  <span class="local-status"><span></span> <span id="runtime-label" class="runtime-label">Local model</span></span>
+  <a class="text-link" href="#model-notes">Assumptions</a>
 </header>
-<div class="shell">
-  <aside class="sidebar" aria-label="Experiment setup">
-    <section class="connection">
+
+<div class="workstation">
+  <main id="workspace" class="workspace">
+    <div class="workspace-head">
+      <div><h1>Fleet sizing lab</h1><p>Replay inference traffic, test capacity and choose a plan that meets your service objectives.</p></div>
+      <div class="run-actions"><button class="button secondary" id="cancel" type="button" disabled>Cancel</button><button class="button primary" id="run" type="button"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none"><path d="m6 4 10 6-10 6V4Z" fill="currentColor"/></svg>Run experiment</button></div>
+    </div>
+    <nav class="workflow" aria-label="Experiment workflow">
+      <button type="button" data-view="scenario" aria-pressed="true"><span class="step-number">1</span><span><strong>Scenario</strong><small>Workload and pressure</small></span></button>
+      <button type="button" data-view="configure" aria-pressed="false"><span class="step-number">2</span><span><strong>Configure</strong><small>Fleet and service targets</small></span></button>
+      <button type="button" data-view="compare" aria-pressed="false"><span class="step-number">3</span><span><strong>Compare</strong><small>Cost, latency and decision</small></span></button>
+    </nav>
+    <div class="run-status">
+      <p class="status-message" id="status" role="status" aria-live="polite">Enter the local API token, then run the model. Changes are never submitted automatically.</p>
+      <section class="connection runtime-panel">
       <div class="section-head"><h2>Connection</h2><span class="badge" id="connection-badge">Token needed</span></div>
-      <label for="token" id="token-label">Local API bearer token</label>
+      <details id="credentials" open><summary>Local API token</summary><label for="token" id="token-label">Bearer token</label>
       <input id="token" type="password" autocomplete="off" placeholder="Paste the local server token">
-      <p id="connection-hint">Held in this page only; never saved.</p><p id="wasm-note" hidden>Runs the actual Go simulator inside this browser. No API key or trace upload; no GPU benchmark.</p>
+      <p id="connection-hint">Held in this page only; never saved.</p></details><p id="wasm-note" hidden>Local Go runtime. No trace upload or API key.</p>
     </section>
-    <section>
-      <div class="section-head"><h2>Workload</h2><button class="text-button" id="demo" type="button">Use demo</button></div>
+
+    </div>
+    <div id="view-scenario" class="workflow-view">
+      <section class="case-banner">
+        <div><h2>Can a smaller fleet handle peak traffic?</h2><span class="case-label">Synthetic planning example</span><p>Test 8 colocated replicas against 6 available replicas and 4+4 split serving using the same synthetic trace. Choose a fixed plan that meets your coverage target under normal and peak traffic.</p><button id="case-reset" class="button case-action" type="button">Load sizing example</button></div>
+        <div class="case-diagram" aria-label="Conceptual routing diagram: same requests are replayed by three alternative fleet topologies">
+          <svg viewBox="0 0 360 184" role="img" aria-label="Three fleet alternatives for one trace">
+            <g fill="none" stroke="#8da9c2" stroke-width="1.5"><path d="M46 92h38V35h48M84 92h48M84 92v57h48"/><rect x="15" y="77" width="31" height="30" rx="4" stroke="#bcd4eb"/><path d="M22 84h17m-17 7h17m-17 7h10"/></g>
+            <g fill="#d6e4f2" font-size="10" font-weight="600"><text x="16" y="67">TRACE</text><text x="134" y="22">COLOCATED</text><text x="134" y="79">CAPACITY LOSS</text><text x="134" y="136">SPLIT SERVING</text></g>
+            <g fill="#b9d2e6"><rect x="134" y="29" width="18" height="18" rx="3"/><rect x="157" y="29" width="18" height="18" rx="3"/><rect x="180" y="29" width="18" height="18" rx="3"/><rect x="203" y="29" width="18" height="18" rx="3"/><rect x="226" y="29" width="18" height="18" rx="3"/><rect x="249" y="29" width="18" height="18" rx="3"/><rect x="272" y="29" width="18" height="18" rx="3"/><rect x="295" y="29" width="18" height="18" rx="3"/><rect x="134" y="86" width="18" height="18" rx="3"/><rect x="157" y="86" width="18" height="18" rx="3"/><rect x="180" y="86" width="18" height="18" rx="3"/><rect x="203" y="86" width="18" height="18" rx="3"/><rect x="226" y="86" width="18" height="18" rx="3"/><rect x="249" y="86" width="18" height="18" rx="3"/><rect x="226" y="143" width="18" height="18" rx="3"/><rect x="249" y="143" width="18" height="18" rx="3"/><rect x="272" y="143" width="18" height="18" rx="3"/><rect x="295" y="143" width="18" height="18" rx="3"/></g>
+            <g stroke="#91aac0" fill="none" stroke-dasharray="3 3"><rect x="272" y="86" width="18" height="18" rx="3"/><rect x="295" y="86" width="18" height="18" rx="3"/></g>
+            <g fill="#69a9f0"><rect x="134" y="143" width="18" height="18" rx="3"/><rect x="157" y="143" width="18" height="18" rx="3"/><rect x="180" y="143" width="18" height="18" rx="3"/><rect x="203" y="143" width="18" height="18" rx="3"/></g>
+          </svg><span>Illustrative topology, not GPU measurements</span>
+        </div>
+      </section>
+      <div class="scenario-grid">    <section class="panel workload-panel">
+      <div class="section-head"><h2>Workload</h2><button class="text-button" id="demo" type="button">Restore demo</button></div>
       <label class="file-label" for="trace-file"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 16V4m-4 4 4-4 4 4M4 15v5h16v-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span><strong>Import JSONL trace</strong><small>Up to 1,024 records · 2 MiB</small></span></label>
       <input type="file" id="trace-file" accept=".jsonl,.ndjson,application/x-ndjson,text/plain" class="file-input">
       <p id="trace-status" role="status">Synthetic metadata trace loaded.</p>
@@ -32,18 +59,9 @@
         <div><dt>Requests</dt><dd id="record-count">—</dd></div>
         <div><dt>Arrival span</dt><dd id="trace-span">—</dd></div>
         <div><dt>Prompt / output tokens</dt><dd id="token-count">—</dd></div>
-      </dl>
+      </dl><div class="traffic-plot"><div><strong>Arrival distribution</strong><small>Requests by relative time</small></div><div id="trace-chart"></div></div>
     </section>
-    <section>
-      <h2>Routing policies</h2>
-      <div class="checks" id="policies">
-        <label><input type="checkbox" value="balanced" checked> Balanced</label>
-        <label><input type="checkbox" value="least-work" checked> Least work</label>
-        <label><input type="checkbox" value="cache-first"> Cache first</label>
-        <label><input type="checkbox" value="round-robin"> Round robin</label>
-      </div>
-    </section>
-    <section>
+<div class="scenario-controls">    <section class="panel pressure-panel">
       <h2>Traffic pressure</h2>
       <p>Replay normal arrivals and a compressed counterfactual.</p>
       <div class="segmented" role="group" aria-label="Arrival pressure">
@@ -60,18 +78,23 @@
         <p>Relative to the first source arrival. Later spacing is preserved, shifted earlier by the removed time.</p>
       </div>
     </section>
-    <section class="sidebar-bottom"><span>Offline experiment</span><p>No GPU calls, no cloud billing, no trace persistence.</p></section>
-  </aside>
-  <main id="workspace" class="workspace">
-    <div class="workspace-head">
-      <div><h1>Model your inference fleet.</h1><p>A controlled simulation to compare capacity, token latency and estimated serving cost.</p></div>
-      <div class="run-actions"><button class="button secondary" id="cancel" type="button" disabled>Cancel</button><button class="button primary" id="run" type="button"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none"><path d="m6 4 10 6-10 6V4Z" fill="currentColor"/></svg>Run experiment</button></div>
+    <section class="panel routing-panel">
+      <h2>Routing policies</h2>
+      <div class="checks" id="policies">
+        <label><input type="checkbox" value="balanced" checked> Balanced</label>
+        <label><input type="checkbox" value="least-work" checked> Least work</label>
+        <label><input type="checkbox" value="cache-first"> Cache first</label>
+        <label><input type="checkbox" value="round-robin"> Round robin</label>
+      </div>
+    </section>
+</div></div>
+      <div class="step-actions"><button class="button primary" type="button" data-view="configure">Configure alternatives</button></div>
     </div>
-    <p class="status-message" id="status" role="status" aria-live="polite">Enter the local API token, then run the model. Changes are never submitted automatically.</p>
-    <section class="panel fleet-panel">
-      <div class="section-head"><div><h2>Fleet alternatives</h2><p>Use the same trace and SLOs for each option. Prices are illustrative editable assumptions; split pools can use different rates.</p></div><span class="badge neutral">03 alternatives</span></div>
+    <div id="view-configure" class="workflow-view" hidden>
+          <section class="panel fleet-panel">
+      <div class="section-head"><div><h2>Fleet alternatives</h2><p>Use the same trace and SLOs for each option. Prices are illustrative editable assumptions; split pools can use different rates.</p></div><span class="badge neutral">3 alternatives</span></div>
       <div class="fleet-list" id="fleet-list"></div>
-      <div class="model-strip">
+      <details class="advanced-config"><summary><div><strong>Model timing and service objectives</strong><small>Prefill, decode and TTFT / E2E / TPOT thresholds</small></div><svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></summary><div class="model-strip">
         <div><label for="prefill-rate">Prefill tokens/s</label><input id="prefill-rate" type="number" min="1" max="1000000000" value="24000"></div>
         <div><label for="overhead">Step overhead (µs)</label><input id="overhead" type="number" min="0" max="1000000000" value="250"></div>
         <div><label for="decode-step">Decode step (µs)</label><input id="decode-step" type="number" min="1" max="1000000000" value="1000"></div>
@@ -86,16 +109,29 @@
           <div class="fit"><p>Fit the slope and fixed overhead using Theil–Sen and median decode timings, then inspect the residual before applying the model.</p><button class="button secondary" id="fit" type="button">Fit supplied observations</button><button class="button secondary" id="apply-fit" type="button" disabled>Apply timing fit</button><p id="calibration-result" role="status">No observations fitted.</p></div>
         </div>
       </details>
+      </details>
     </section>
-    <section class="panel results">
-      <div class="section-head"><div><h2>Cost–latency frontier</h2><p>Lower cost and latency are favorable; points on each condition have the same offered load.</p></div><button id="download" class="button secondary" type="button" disabled>Export report</button></div>
+
+      <div class="step-actions"><button class="button secondary" type="button" data-view="scenario">Back to scenario</button><button class="button primary" type="button" id="run-configure">Run configured experiment</button></div>
+    </div>
+    <div id="view-compare" class="workflow-view" hidden>
+      <section class="panel decision-panel">
+        <div class="section-head"><div><h2>Fleet decision across traffic conditions</h2><p>One fixed fleet and policy must meet the coverage target in every modeled condition. Among qualifying plans, minimize the worst-condition cost per SLO-compliant request.</p></div><div class="decision-target"><label for="coverage-floor">Minimum SLO coverage (%)</label><input id="coverage-floor" type="number" min="1" max="100" step="1" value="95"></div></div>
+        <div id="decision-summary" aria-live="polite"><p>Run the experiment to see qualifying plans. No benchmark results are prefilled.</p></div>
+      </section>
+          <section class="panel results">
+      <div class="section-head"><div><h2>Cost–latency frontier</h2><p>Projection of the full-objective frontier. Points on each condition share the same offered load.</p></div><button id="download" class="button secondary" type="button" disabled>Export report</button></div>
       <div id="conditions" class="condition-tabs" role="group" aria-label="Traffic condition"></div>
       <div id="result-body" aria-live="polite">
         <div class="empty-chart"><svg viewBox="0 0 560 180" aria-hidden="true"><path d="M48 18v128h474" fill="none" stroke="#a9b6c5" stroke-width="1.5"/><path d="M48 50h474M48 82h474M48 114h474" fill="none" stroke="#d8e1e9" stroke-dasharray="5 5"/><rect x="226" y="55" width="116" height="52" rx="6" fill="#eef3f7" stroke="#c8d3df"/><path d="M247 82h74" stroke="#a9b6c5" stroke-width="2"/></svg><div><strong>No experiment run yet</strong><span>Actual simulated points and a Pareto decision table will appear here.</span></div></div>
       </div>
       <p class="fingerprint" id="fingerprint"></p>
     </section>
-    <section id="model-notes" class="notes"><h2>Read the model, not a hardware benchmark.</h2><p>Timings and costs are modeled, not GPU measurements or bills. Capacity loss is sustained for the run, not fault recovery. Price is entered by the operator. The browser build runs this same simulator without a backend. Each condition has a distinct frontier; plans meeting zero SLOs remain visible but cannot be recommended. Calibration residuals describe the supplied observations, not uncertainty bounds.</p><p id="source-version" hidden></p><p>Imported metadata is anonymized locally, preserving only tenant and prefix equality patterns and timing/size fields. The trace can still be sensitive; use records you are authorized to analyze.</p></section>
+
+      <div class="step-actions"><button type="button" class="button secondary" data-view="configure">Refine alternatives</button></div>
+    </div>
+        <section id="model-notes" class="notes"><h2>Read the model, not a hardware benchmark.</h2><p>Timings and costs are modeled, not GPU measurements or bills. Capacity loss is sustained for the run, not fault recovery. Price is entered by the operator. The browser build runs this same simulator without a backend. Each condition has a distinct frontier; plans meeting zero SLOs remain visible but cannot be recommended. Calibration residuals describe the supplied observations, not uncertainty bounds.</p><p id="source-version" hidden></p><p>Imported metadata is anonymized locally, preserving only tenant and prefix equality patterns and timing/size fields. The trace can still be sensitive; use records you are authorized to analyze.</p></section>
+
   </main>
 </div>
 </body>

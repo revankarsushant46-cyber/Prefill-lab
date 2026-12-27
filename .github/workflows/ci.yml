@@ -42,13 +42,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test internal/replayapi/web/trace.test.mjs
+      - run: node --test internal/replayapi/web/trace.test.mjs internal/replayapi/web/decision.test.mjs
       - run: go build -o "$RUNNER_TEMP/prefill-api" ./cmd/prefill-api
       - run: node scripts/workbench-browser.mjs "$RUNNER_TEMP/prefill-api" "$RUNNER_TEMP/prefill-workbench.png"
       - uses: actions/upload-artifact@v4
         with:
           name: prefill-workbench-smoke
-          path: ${{ runner.temp }}/prefill-workbench.png
+          path: ${{ runner.temp }}/prefill-workbench*.png
           if-no-files-found: error
 
       - run: bash scripts/build-browser.sh "$RUNNER_TEMP/prefill-browser"
@@ -61,5 +61,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: prefill-browser-wasm-smoke
-          path: ${{ runner.temp }}/prefill-browser.png
+          path: ${{ runner.temp }}/prefill-browser*.png
           if-no-files-found: error
