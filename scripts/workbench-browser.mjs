@@ -233,11 +233,14 @@ try{
   const kvResult=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-stage-kv-result.png"),Buffer.from(kvResult.data,"base64"));
 
   await evalPage("document.querySelector('.workflow [data-view=configure]').click();document.querySelector('.advanced-config summary').click();document.querySelector('.calibration summary').click()");
+  await click("kv-fit-routing");
   await value("worst-gap-slo","1");
   await click("run");
   await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')","worst-gap SLO replay");
   assert.equal(await evalPage("[...document.querySelectorAll('.slo-table tbody tr')].every(r=>r.children[5].textContent==='2')"),true,"both imported two-token requests miss 1us gap target on every fleet");
-  if(!browserDir)assert.equal(requests.at(-1).config.worst_gap_target_us,1);
+  if(!browserDir){assert.equal(requests.at(-1).config.worst_gap_target_us,1);assert.equal(requests.at(-1).config.kv_fit_routing,1)}
+  assert.equal(await evalPage("[...document.querySelectorAll('.memory-table tbody tr')].every(r=>r.textContent.includes('ingress'))"),true);
+  await click("kv-fit-routing");
   await evalPage("document.querySelector('.workflow [data-view=configure]').click()");
   await value("worst-gap-slo","0");
   await value("prefill-samples","10,20\n20,30\n30,40");

@@ -42,6 +42,7 @@ type replica struct {
 	prefillDebt int64
 	outputDebt  int64
 	kvReserved  int64
+	kvPending   int64
 	finish      int64
 	busy, ready bool
 }
@@ -181,7 +182,7 @@ func replay(ctx context.Context, config Config, requests []Request, policy Polic
 	}
 	for i := range f.workers {
 		w := &f.workers[i]
-		if len(w.active) != 0 || len(w.queue) != 0 || w.kvReserved != 0 {
+		if len(w.active) != 0 || len(w.queue) != 0 || w.kvReserved != 0 || w.kvPending != 0 {
 			return Result{}, fmt.Errorf("internal error: replica %d did not drain", i)
 		}
 		f.metrics.result.Evictions += w.cache.evictions
@@ -206,7 +207,7 @@ func (f *fleet) dispatch(r Request) { f.dispatchPhased(r,BeforeWindow) }
 
 func (f *fleet) dispatchPhased(r Request, phase ArrivalPhase) {
 	w := f.pick(r)
-	w.queue = append(w.queue, queuedRequest{Request: r, enteredAt: r.At, phase:phase})
+	w.enqueue(queuedRequest{Request: r, enteredAt: r.At, phase:phase})
 	w.prefillDebt += int64(r.Prompt)
 	if w.stage == colocated {
 		w.outputDebt += int64(r.Output)
@@ -227,6 +228,7 @@ func (f *fleet) pick(r Request) *replica {
 		return w
 	}
 	best, bestReuse, bestCost := 0, -1, math.Inf(1)
+	fitBest, fitReuse, fitCost := -1, -1, math.Inf(1)
 	for i := range workers {
 		w := &workers[i]
 		cost := float64(w.prefillDebt)*1_000_000/float64(f.config.PrefillPerSecond) +
@@ -239,12 +241,23 @@ func (f *fleet) pick(r Request) *replica {
 		if f.policy == Balanced {
 			cost += float64(r.Prompt-reuse) * 1_000_000 / float64(f.config.PrefillPerSecond)
 		}
-		if reuse < bestReuse && f.policy == CacheFirst {
-			continue
+		// Preserve the original cache-first/least-work/balanced ranking
+		// for the unconstrained candidate and among feasible candidates.
+		better := func(priorReuse int, priorCost float64) bool {
+			if f.policy == CacheFirst && reuse != priorReuse { return reuse > priorReuse }
+			return cost < priorCost
 		}
-		if (reuse > bestReuse && f.policy == CacheFirst) || cost < bestCost {
+		if better(bestReuse,bestCost) {
 			best, bestReuse, bestCost = i, reuse, cost
 		}
+		if f.config.KVFitRouting == 1 && w.routeFits(r, f.config.kvCapacity(w.stage)) &&
+			(fitBest < 0 || better(fitReuse,fitCost)) {
+			fitBest, fitReuse, fitCost = i, reuse, cost
+		}
+	}
+	if fitBest >= 0 && fitBest != best {
+		f.metrics.result.ActiveKV.FitReroutedIngress++
+		return &workers[fitBest]
 	}
 	return &workers[best]
 }
@@ -261,6 +274,20 @@ func (w *replica) reservation(r Request) int64 {
 		return int64(r.Prompt)
 	}
 	return int64(r.Prompt) + int64(r.Output)
+}
+
+// Pending reservation debt is updated on enqueue/admission, not scanned
+// during each routing decision. It includes all queued requests and is
+// conservative: no reclaim from in-progress sessions is predicted.
+func (w *replica) enqueue(q queuedRequest) {
+	w.queue = append(w.queue,q)
+	w.kvPending += w.reservation(q.Request)
+}
+
+func (w *replica) routeFits(r Request, limit int64) bool {
+	if limit == 0 { return true }
+	remaining := limit - w.kvReserved
+	return remaining >= w.kvPending && remaining-w.kvPending >= w.reservation(r)
 }
 
 func (f *fleet) reserve(w *replica, r Request) {
@@ -314,6 +341,7 @@ func (f *fleet) takeAdmissible(w *replica) (queuedRequest, bool) {
 	}
 	w.queue[0] = queuedRequest{}
 	w.queue = w.queue[1:]
+	w.kvPending -= w.reservation(q.Request)
 	return q, true
 }
 

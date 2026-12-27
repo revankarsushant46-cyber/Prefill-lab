@@ -365,7 +365,7 @@ func readFleets(raw json.RawMessage,base sim.Config) ([]fleetOption,error) {
 	allowedFields:=map[string]bool{"name":true,"replica_hourly_cost_microusd":true,"prefill_hourly_cost_microusd":true,"decode_hourly_cost_microusd":true,"overrides":true}
 	allowedOverrides:=map[string]bool{
 		"replicas":true,"prefill_replicas":true,"batch_size":true,"cache_blocks_per_replica":true,
-		"active_kv_tokens_per_replica":true,"prefill_active_kv_tokens_per_replica":true,"decode_active_kv_tokens_per_replica":true,"kv_bypass_limit":true,"prefill_tokens_per_step":true,
+		"active_kv_tokens_per_replica":true,"prefill_active_kv_tokens_per_replica":true,"decode_active_kv_tokens_per_replica":true,"kv_bypass_limit":true,"kv_fit_routing":true,"prefill_tokens_per_step":true,
 		"prefill_tokens_per_second":true,"step_overhead_us":true,"decode_step_us":true,
 		"fabric_mib_per_second":true,"fabric_latency_us":true,
 	}

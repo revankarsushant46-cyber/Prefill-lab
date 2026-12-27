@@ -22,6 +22,7 @@ type Config struct {
 	PrefillKVTokens  int64 `json:"prefill_active_kv_tokens_per_replica,omitempty"`
 	DecodeKVTokens   int64 `json:"decode_active_kv_tokens_per_replica,omitempty"`
 	KVBypassLimit    int   `json:"kv_bypass_limit"`
+	KVFitRouting     int   `json:"kv_fit_routing,omitempty"`
 	BlockTokens      int   `json:"block_tokens"`
 	PrefillBudget    int   `json:"prefill_tokens_per_step"`
 	PrefillPerSecond int64 `json:"prefill_tokens_per_second"`
@@ -59,6 +60,7 @@ func (c Config) Validate() error {
 		{"prefill active KV override per replica", c.PrefillKVTokens, 1 << 40, 0},
 		{"decode active KV override per replica", c.DecodeKVTokens, 1 << 40, 0},
 		{"KV bypass limit", int64(c.KVBypassLimit), 1024, 0},
+		{"KV fit routing (0 off, 1 on)", int64(c.KVFitRouting), 1, 0},
 		{"block tokens", int64(c.BlockTokens), 4096, 1},
 		{"prefill budget", int64(c.PrefillBudget), 1_048_576, 1},
 		{"prefill tokens per second", c.PrefillPerSecond, 1_000_000_000, 1},
