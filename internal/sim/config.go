@@ -30,6 +30,7 @@ type Config struct {
 	TTFTTargetUS     int64 `json:"ttft_target_us"`
 	E2ETargetUS      int64 `json:"e2e_target_us"`
 	TPOTTargetUS     int64 `json:"tpot_target_us"`
+	WorstGapTargetUS int64 `json:"worst_gap_target_us,omitempty"`
 	KVBytesPerToken  int64 `json:"kv_bytes_per_token"`
 	FabricMiBPerSec  int64 `json:"fabric_mib_per_second"`
 	FabricLatencyUS  int64 `json:"fabric_latency_us"`
@@ -66,6 +67,7 @@ func (c Config) Validate() error {
 		{"TTFT target (µs)", c.TTFTTargetUS, 1_000_000_000, 1},
 		{"end-to-end target (µs)", c.E2ETargetUS, 1_000_000_000, 1},
 		{"TPOT target (µs; zero disables)", c.TPOTTargetUS, 1_000_000_000, 0},
+		{"worst inter-token gap target (µs; zero disables)", c.WorstGapTargetUS, 1_000_000_000, 0},
 	} {
 		if field.value < field.minimum || field.value > field.max {
 			return fmt.Errorf("%s must be between %d and %d", field.name, field.minimum, field.max)

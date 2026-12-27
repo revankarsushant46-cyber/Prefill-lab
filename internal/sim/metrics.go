@@ -40,21 +40,28 @@ type SLOFailureBreakdown struct {
 	TTFT      int            `json:"ttft"`
 	EndToEnd  int            `json:"end_to_end"`
 	TPOT      int            `json:"tpot"`
+	WorstGap  int            `json:"worst_gap,omitempty"`
 	Multiple  int            `json:"multiple"`
 	Patterns  map[string]int `json:"patterns"`
 }
 
-func (b *SLOFailureBreakdown) record(c Config, ttft, e2e, tpot int64, output int) bool {
+func (b *SLOFailureBreakdown) record(c Config, ttft, e2e, tpot, worstGap int64, output int) bool {
 	var mask uint8
 	if ttft > c.TTFTTargetUS { b.TTFT++; mask |= 1 }
 	if e2e > c.E2ETargetUS { b.EndToEnd++; mask |= 2 }
 	if c.TPOTTargetUS > 0 && output > 1 && tpot > c.TPOTTargetUS { b.TPOT++; mask |= 4 }
+	if c.WorstGapTargetUS > 0 && output > 1 && worstGap > c.WorstGapTargetUS { b.WorstGap++; mask |= 8 }
 	if mask == 0 { return true }
 	b.Any++
 	if mask & (mask-1) != 0 { b.Multiple++ }
-	if b.Patterns == nil { b.Patterns = make(map[string]int, 7) }
+	if b.Patterns == nil { b.Patterns = make(map[string]int, 15) }
 	names := [...]string{"", "ttft", "end_to_end", "ttft+end_to_end", "tpot", "ttft+tpot", "end_to_end+tpot", "ttft+end_to_end+tpot"}
-	b.Patterns[names[mask]]++
+	pattern := names[mask&7]
+	if mask&8 != 0 {
+		if pattern != "" { pattern += "+" }
+		pattern += "worst_gap"
+	}
+	b.Patterns[pattern]++
 	return false
 }
 
