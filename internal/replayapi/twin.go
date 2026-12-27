@@ -38,13 +38,17 @@ type fleetOption struct {
 	Name string
 	Config sim.Config
 	HourlyMicrousd int64
+	PrefillHourlyMicrousd int64
+	DecodeHourlyMicrousd int64
 }
 
 type twinScenario struct {
 	ID int `json:"id"`
 	Fleet string `json:"fleet"`
 	Config sim.Config `json:"config"`
-	HourlyMicrousd int64 `json:"replica_hourly_cost_microusd"`
+	HourlyMicrousd int64 `json:"replica_hourly_cost_microusd,omitempty"`
+	PrefillHourlyMicrousd int64 `json:"prefill_hourly_cost_microusd,omitempty"`
+	DecodeHourlyMicrousd int64 `json:"decode_hourly_cost_microusd,omitempty"`
 	Result sim.Result `json:"result"`
 	CostMicrousd uint64 `json:"modeled_cost_microusd_ceil"`
 	CostPerSLO *uint64 `json:"modeled_cost_per_slo_request_microusd_ceil"`
@@ -84,7 +88,7 @@ func serveTwin(ctx context.Context, w http.ResponseWriter, body []byte) {
 		reject("invalid_request", "expected one JSON object with trace, conditions and fleets")
 		return
 	}
-	req, issue := parseFields(ctx, fields, false)
+	req, issue := parseFields(ctx, fields, false, false)
 	if ctx.Err() != nil { cancelled(); return }
 	if issue != nil { fail(w, issue.Status, issue.Code, issue.Detail); return }
 	conditions, err := readConditions(fields["conditions"])
@@ -137,6 +141,12 @@ func serveTwin(ctx context.Context, w http.ResponseWriter, body []byte) {
 		Objectives: []string{"min:p95_ttft_us","min:p95_end_to_end_us","max:slo_requests_per_second","min:modeled_cost_per_slo_request"},
 		Conditions: make([]twinCondition,0,len(conditions)), Window:window,
 	}
+	for _, fleet := range fleets {
+		if fleet.HourlyMicrousd==0{
+			out.CostModel="constant_allocated_replica_pool_hours_times_operator_price"
+			break
+		}
+	}
 	for _, r := range req.Trace { if r.Output>1 { out.Objectives=append(out.Objectives,"min:p95_tpot_us"); break } }
 	id := 0
 	for _, condition := range conditions {
@@ -163,7 +173,7 @@ func serveTwin(ctx context.Context, w http.ResponseWriter, body []byte) {
 					return
 				}
 				id++
-				s := twinScenario{ID:id,Fleet:fleet.Name,Config:fleet.Config,HourlyMicrousd:fleet.HourlyMicrousd,Result:result,Eligible:result.SLOMet>0,Phases:phases}
+				s := twinScenario{ID:id,Fleet:fleet.Name,Config:fleet.Config,HourlyMicrousd:fleet.HourlyMicrousd,PrefillHourlyMicrousd:fleet.PrefillHourlyMicrousd,DecodeHourlyMicrousd:fleet.DecodeHourlyMicrousd,Result:result,Eligible:result.SLOMet>0,Phases:phases}
 				if !fillCosts(&s) {
 					fail(w,http.StatusInternalServerError,"cost_overflow","modeled cost exceeds supported integer range")
 					return
@@ -283,7 +293,7 @@ func readConditions(raw json.RawMessage) ([]trafficCondition,error) {
 func readFleets(raw json.RawMessage,base sim.Config) ([]fleetOption,error) {
 	items,err:=rawList(raw,maxTwinFleets)
 	if err!=nil{return nil,err}
-	allowedFields:=map[string]bool{"name":true,"replica_hourly_cost_microusd":true,"overrides":true}
+	allowedFields:=map[string]bool{"name":true,"replica_hourly_cost_microusd":true,"prefill_hourly_cost_microusd":true,"decode_hourly_cost_microusd":true,"overrides":true}
 	allowedOverrides:=map[string]bool{
 		"replicas":true,"prefill_replicas":true,"batch_size":true,"cache_blocks_per_replica":true,
 		"active_kv_tokens_per_replica":true,"kv_bypass_limit":true,"prefill_tokens_per_step":true,
@@ -295,11 +305,18 @@ func readFleets(raw json.RawMessage,base sim.Config) ([]fleetOption,error) {
 	for _,item:=range items {
 		fields,err:=strictObject(item,allowedFields)
 		f:=fleetOption{Config:base}
-		if err!=nil||fields["name"]==nil||fields["replica_hourly_cost_microusd"]==nil||
-			json.Unmarshal(fields["name"],&f.Name)!=nil||!label(f.Name)||
-			json.Unmarshal(fields["replica_hourly_cost_microusd"],&f.HourlyMicrousd)!=nil||
-			f.HourlyMicrousd<1||f.HourlyMicrousd>maxHourlyMicrousd {
-			return nil,fmt.Errorf("fleet requires name and positive price in micro-USD per replica-hour (max 100000000)")
+		if err!=nil||fields["name"]==nil||json.Unmarshal(fields["name"],&f.Name)!=nil||!label(f.Name) {
+			return nil,fmt.Errorf("fleet requires a nonempty name")
+		}
+		validPrice := func(raw json.RawMessage, price *int64)bool{
+			return raw!=nil&&json.Unmarshal(raw,price)==nil&&*price>=1&&*price<=maxHourlyMicrousd
+		}
+		if raw:=fields["replica_hourly_cost_microusd"];raw!=nil {
+			if fields["prefill_hourly_cost_microusd"]!=nil||fields["decode_hourly_cost_microusd"]!=nil||!validPrice(raw,&f.HourlyMicrousd) {
+				return nil,fmt.Errorf("supply uniform price or both stage prices, not a combination; prices are 1–100000000 micro-USD/hour")
+			}
+		} else if !validPrice(fields["prefill_hourly_cost_microusd"],&f.PrefillHourlyMicrousd)||!validPrice(fields["decode_hourly_cost_microusd"],&f.DecodeHourlyMicrousd) {
+			return nil,fmt.Errorf("supply uniform price or both stage prices; prices are 1–100000000 micro-USD/hour")
 		}
 		if names[f.Name] { return nil,fmt.Errorf("fleet names must be distinct") }
 		names[f.Name]=true
@@ -311,6 +328,9 @@ func readFleets(raw json.RawMessage,base sim.Config) ([]fleetOption,error) {
 		if f.Config.Validate()!=nil||f.Config.Replicas>MaxReplicas||f.Config.BatchSize>MaxBatch||f.Config.CacheBlocks>MaxCacheBlocks {
 			return nil,fmt.Errorf("fleet configuration exceeds model or service limits")
 		}
+		if f.HourlyMicrousd==0&&f.Config.PrefillReplicas==0{
+			return nil,fmt.Errorf("separate stage prices require split serving")
+		}
 		out=append(out,f)
 	}
 	return out,nil
@@ -319,9 +339,15 @@ func readFleets(raw json.RawMessage,base sim.Config) ([]fleetOption,error) {
 // Calculate exact rational USD micro-unit costs. Even valid int64 timing
 // values can produce a numerator exceeding 64 bits, so use big.Int.
 func costNumerator(s twinScenario) *big.Int {
-	n:=big.NewInt(s.Result.SimulatedUS)
-	n.Mul(n,big.NewInt(int64(s.Config.Replicas)))
-	return n.Mul(n,big.NewInt(s.HourlyMicrousd))
+	var price int64
+	if s.HourlyMicrousd>0{
+		price=int64(s.Config.Replicas)*s.HourlyMicrousd
+	}else{
+		prefill:=int64(s.Config.PrefillReplicas)
+		decode:=int64(s.Config.Replicas)-prefill
+		price=prefill*s.PrefillHourlyMicrousd+decode*s.DecodeHourlyMicrousd
+	}
+	return new(big.Int).Mul(big.NewInt(s.Result.SimulatedUS),big.NewInt(price))
 }
 
 func ceilRatio(n,den *big.Int)(uint64,bool) {

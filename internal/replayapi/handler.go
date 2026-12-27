@@ -286,10 +286,10 @@ func parse(ctx context.Context, body []byte, isSweep bool) (replayRequest, *apiE
 	if err != nil {
 		return replayRequest{}, &apiError{http.StatusUnprocessableEntity, "invalid_request", "expected one JSON object with a trace array and supported fields"}
 	}
-	return parseFields(ctx, fields, isSweep)
+	return parseFields(ctx, fields, isSweep, true)
 }
 
-func parseFields(ctx context.Context, fields map[string]json.RawMessage, isSweep bool) (replayRequest, *apiError) {
+func parseFields(ctx context.Context, fields map[string]json.RawMessage, isSweep, checkBaseKV bool) (replayRequest, *apiError) {
 	req := replayRequest{Config: sim.DefaultConfig(), Policies: sim.Policies()}
 	bad := func(code, detail string) (replayRequest, *apiError) {
 		return replayRequest{}, &apiError{http.StatusUnprocessableEntity, code, detail}
@@ -387,7 +387,7 @@ func parseFields(ctx context.Context, fields map[string]json.RawMessage, isSweep
 	var tokens int64
 	for _, r := range req.Trace {
 		n := int64(r.Prompt) + int64(r.Output)
-		if req.Config.ActiveKVTokens > 0 && n > req.Config.ActiveKVTokens {
+		if checkBaseKV && req.Config.ActiveKVTokens > 0 && n > req.Config.ActiveKVTokens {
 			return bad("invalid_trace", "a request exceeds the configured active KV capacity")
 		}
 		tokens += n
