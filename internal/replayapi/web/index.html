@@ -93,6 +93,8 @@
         <label><input type="checkbox" value="cache-first"> Cache first</label>
         <label><input type="checkbox" value="round-robin"> Round robin</label>
       </div>
+      <label class="window-toggle"><input id="kv-fit-routing" type="checkbox"> Prefer committed KV fit</label>
+      <p>Optional: prefer a replica where active and queued reservations leave room. No fit falls back to the usual score; ingress round robin is unchanged.</p>
     </section>
 </div></div>
       <div class="step-actions"><button class="button primary" type="button" data-view="configure">Configure alternatives</button></div>

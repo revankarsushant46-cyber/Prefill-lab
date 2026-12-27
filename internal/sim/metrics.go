@@ -87,6 +87,8 @@ type ActiveKVResult struct {
 	BlockedReplicaUS         float64 `json:"memory_blocked_replica_us"`
 	BackfilledAdmissions     int64   `json:"backfilled_admissions"`
 	MaxStageOvertakes        int     `json:"max_overtakes_per_request_stage"`
+	FitReroutedIngress       int64   `json:"kv_fit_rerouted_ingress,omitempty"`
+	FitReroutedDecode        int64   `json:"kv_fit_rerouted_decode,omitempty"`
 }
 
 type SplitResult struct {

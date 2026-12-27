@@ -43,15 +43,21 @@ func (f *fleet) transfer(q queuedRequest, now int64) error {
 func (f *fleet) deliver(t transfer) {
 	workers := f.workers[f.config.PrefillReplicas:]
 	best := &workers[0]
-	for i := 1; i < len(workers); i++ {
-		if workers[i].outputDebt < best.outputDebt {
-			best = &workers[i]
-		}
-	}
+	var fitBest *replica
 	q := t.request
+	for i := range workers {
+		w := &workers[i]
+		if w.outputDebt < best.outputDebt { best = w }
+		if f.config.KVFitRouting == 1 && w.routeFits(q.Request,f.config.kvCapacity(w.stage)) &&
+			(fitBest == nil || w.outputDebt < fitBest.outputDebt) { fitBest = w }
+	}
+	if fitBest != nil && fitBest != best {
+		f.metrics.result.ActiveKV.FitReroutedDecode++
+		best = fitBest
+	}
 	q.enteredAt = t.arrival
 	q.overtakes = 0 // admission fairness is scoped to each replica queue stage
-	best.queue = append(best.queue, q)
+	best.enqueue(q)
 	best.outputDebt += int64(q.Output)
 	f.markReady(best)
 }

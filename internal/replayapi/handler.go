@@ -415,7 +415,7 @@ func parseConfigurations(raw json.RawMessage, base sim.Config) ([]sim.Config, *a
 	}
 	allowed := map[string]bool{
 		"batch_size": true, "prefill_tokens_per_step": true,
-		"kv_bypass_limit": true, "prefill_replicas": true,
+		"kv_bypass_limit": true, "kv_fit_routing":true, "prefill_replicas": true,
 		"active_kv_tokens_per_replica":true,"prefill_active_kv_tokens_per_replica":true,"decode_active_kv_tokens_per_replica":true,
 	}
 	var configs []sim.Config

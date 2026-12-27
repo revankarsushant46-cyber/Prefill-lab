@@ -126,6 +126,28 @@ analytic case, tokens emitted at 11, 21 and 27 µs have TPOT 8 µs and
 worst gap 10 µs. A 9 µs worst-gap SLO rejects that request even if its
 8 µs TPOT target passes.
 
+## Committed-KV fit routing
+
+Enable `-kv-fit-routing 1` (API/Twin config `kv_fit_routing: 1`, or
+Scenario → Prefer committed KV fit) to experiment with a conservative
+memory-aware placement heuristic. Replica queue insertion maintains a
+constant-time pending token-reservation sum, removed on admission. Among
+replicas where active plus queued reservations and the new request fit the
+stage's effective limit, the existing routing score chooses the winner.
+With no fitting replica it falls back to the original score, and without
+a capacity limit all candidates remain eligible. Ingress round-robin
+retains its strict rotation; split decode placement can use the fit
+preference irrespective of ingress policy. No existing queued request is
+migrated; there is no token eviction or physical GPU allocator.
+
+The reports count ingress and decode decisions changed by this
+preference. A warm-but-memory-full cache-first replica can be skipped in
+favor of a cold replica, trading prefix reuse for lower queue delay.
+An analytic split test routes a small request away from a worker with
+lower output debt but insufficient remaining KV commitment, reducing
+decode queue delay without exceeding the cap. Benefits are model- and
+trace-dependent, not guaranteed or measured GPU accelerations.
+
 ## Asymmetric active KV budgets
 
 Split serving can use different memory budgets for prefill and decode

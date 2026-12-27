@@ -134,7 +134,7 @@ function payload() {
   const config={prefill_tokens_per_second:readNumber("prefill-rate",1,1000000000),
     step_overhead_us:readNumber("overhead",0,1000000000),decode_step_us:readNumber("decode-step",1,1000000000),
     ttft_target_us:readNumber("ttft-slo",1,1000000)*1000,e2e_target_us:readNumber("e2e-slo",1,1000000)*1000,
-    tpot_target_us:readNumber("tpot-slo",0,1000000000),worst_gap_target_us:readNumber("worst-gap-slo",0,1000000000)};
+    tpot_target_us:readNumber("tpot-slo",0,1000000000),worst_gap_target_us:readNumber("worst-gap-slo",0,1000000000),kv_fit_routing:$("kv-fit-routing").checked?1:0};
   const experiment={trace:state.trace,config,conditions,fleets,policies};
   if($("localized").checked){
     const start=Math.round(readNumber("window-start",0,1000000000000,false)*1000),end=Math.round(readNumber("window-end",0.01,1000000000000,false)*1000);
@@ -330,11 +330,11 @@ function renderSLOEvidence(body,condition){
 function renderMemoryEvidence(body,condition){
   const section=element("section",null,"memory-evidence");
   section.append(element("h3","Memory and queue diagnostics"));
-  section.append(element("p","Peak active reserved tokens / effective per-replica limit, not physical VRAM. Prefill reserves prompt tokens; decode and colocated workers reserve prompt plus known output. Blocked steps count model iterations where admission could not fit.","chart-note"));
+  section.append(element("p","Peak active reserved tokens / effective per-replica limit, not physical VRAM. Prefill reserves prompt tokens; decode and colocated workers reserve prompt plus known output. Blocked steps count model iterations where admission could not fit. KV-fit redirects count routing decisions changed by the opt-in committed-memory preference, not actual rerouted network requests.","chart-note"));
   const table=element("table",null,"memory-table");
   table.setAttribute("aria-label","Stage active KV capacity and queue diagnostics");
   const head=element("thead"),hr=element("tr");
-  ["Fleet · policy","Prefill peak / cap","Decode or shared peak / cap","Memory-blocked steps","p95 queued time","p95 KV transfer"].forEach(label=>{const th=element("th",label);th.scope="col";hr.append(th)});
+  ["Fleet · policy","Prefill peak / cap","Decode or shared peak / cap","Memory-blocked steps","KV-fit redirects","p95 queued time","p95 KV transfer"].forEach(label=>{const th=element("th",label);th.scope="col";hr.append(th)});
   head.append(hr);table.append(head);
   const rows=element("tbody");
   const peak=(used,cap)=>fmt(used??0)+" / "+(cap?fmt(cap):"unbounded");
@@ -344,7 +344,7 @@ function renderMemoryEvidence(body,condition){
     const blocked=split?fmt(m.memory_blocked_admission_steps)+" total · P "+fmt(m.memory_blocked_prefill_admission_steps??0)+" / D "+fmt(m.memory_blocked_decode_admission_steps??0):fmt(m.memory_blocked_admission_steps);
     const values=["#"+s.id+" "+s.fleet+" · "+r.policy,split?peak(m.peak_prefill_reserved_tokens_per_replica,m.prefill_capacity_tokens_per_replica):"N/A",
       split?peak(m.peak_decode_reserved_tokens_per_replica,m.decode_capacity_tokens_per_replica):peak(m.peak_reserved_tokens_per_replica,m.capacity_tokens_per_replica),
-      blocked,ms(r.queue.p95_us),split?ms(split.kv_transfer.p95_us):"N/A"];
+      blocked,s.config.kv_fit_routing?fmt(m.kv_fit_rerouted_ingress??0)+" ingress · "+fmt(m.kv_fit_rerouted_decode??0)+" decode":"Off",ms(r.queue.p95_us),split?ms(split.kv_transfer.p95_us):"N/A"];
     values.forEach(v=>tr.append(element("td",v)));rows.append(tr);
   }
   table.append(rows);
@@ -394,7 +394,7 @@ $("case-reset").addEventListener("click",()=>{
   for(const [i,f] of fleetDefaults.entries()){for(const [key] of numericFields)$("fleet-"+i+"-"+key).value=f[key];renderDiagram($("fleet-list").children[i],i);}
   const defaults={"prefill-rate":24000,"overhead":250,"decode-step":1000,"ttft-slo":250,"e2e-slo":3000,"tpot-slo":0,"worst-gap-slo":0,"window-start":100,"window-end":300,"coverage-floor":95,"stress-prefill":70,"stress-decode":150,"stress-fabric":50};
   for(const [id,val] of Object.entries(defaults))$(id).value=val;
-  $("localized").checked=false;$("window-options").hidden=true;
+  $("kv-fit-routing").checked=false;$("localized").checked=false;$("window-options").hidden=true;
   $("timing-stress").checked=false;$("timing-stress-options").hidden=true;
   $("policies").querySelectorAll("input").forEach((p,i)=>p.checked=i<2);
   document.querySelector("[data-scale=\"500000\"]").click();
@@ -432,6 +432,7 @@ $("window-end").addEventListener("input",dirty);
 $("timing-stress").addEventListener("change",()=>{$("timing-stress-options").hidden=!$("timing-stress").checked;dirty()});
 for(const id of ["stress-prefill","stress-decode","stress-fabric"])$(id).addEventListener("input",dirty);
 $("policies").addEventListener("change",dirty);
+$("kv-fit-routing").addEventListener("change",dirty);
 document.querySelectorAll(".model-strip input").forEach(el=>el.addEventListener("input",dirty));
 $("token").addEventListener("input",()=>{$("connection-badge").textContent=$("token").value?"Token supplied":"Token needed";$("connection-badge").className="badge"});
 $("run").addEventListener("click",async()=>{

@@ -65,6 +65,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags.Int64Var(&config.PrefillKVTokens,"prefill-active-kv-tokens",config.PrefillKVTokens,"split prefill active KV override per replica (0 inherits common limit)")
 	flags.Int64Var(&config.DecodeKVTokens,"decode-active-kv-tokens",config.DecodeKVTokens,"split decode active KV override per replica (0 inherits common limit)")
 	flags.IntVar(&config.KVBypassLimit, "kv-bypass-limit", config.KVBypassLimit, "maximum overtakes per queued request per stage (0 preserves FIFO; needs active KV capacity)")
+	flags.IntVar(&config.KVFitRouting, "kv-fit-routing", config.KVFitRouting, "prefer replica whose active plus queued KV can fit request (0 off, 1 on)")
 	flags.IntVar(&config.CacheBlocks, "cache-blocks", config.CacheBlocks, "reusable prefix blocks per replica (0 disables reuse)")
 	flags.IntVar(&config.BlockTokens, "block-tokens", config.BlockTokens, "tokens per prefix block")
 	flags.IntVar(&config.PrefillBudget, "prefill-budget", config.PrefillBudget, "maximum prefill tokens per replica iteration")
