@@ -53,6 +53,12 @@
         <button type="button" data-scale="100000" aria-pressed="false">10×</button>
       </div>
       <p id="pressure-hint">Arrival spacing halved; request mix unchanged.</p>
+      <label class="window-toggle"><input id="localized" type="checkbox"> Apply pressure only in a window</label>
+      <div class="window-options" id="window-options" hidden>
+        <label for="window-start">Window start (ms)</label><input id="window-start" type="number" min="0" step="0.001" value="100">
+        <label for="window-end">Window end (ms)</label><input id="window-end" type="number" min="0.01" step="0.001" value="300">
+        <p>Relative to the first source arrival. Later spacing is preserved, shifted earlier by the removed time.</p>
+      </div>
     </section>
     <section class="sidebar-bottom"><span>Offline experiment</span><p>No GPU calls, no cloud billing, no trace persistence.</p></section>
   </aside>
