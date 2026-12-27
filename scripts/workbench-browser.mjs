@@ -2,15 +2,16 @@
 // Uses only synthetic records and a nonsecret fixture credential.
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
-import {mkdtemp,rm,writeFile} from "node:fs/promises";
+import {mkdtemp,rm,writeFile,readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {createServer} from "node:http";
 
-const binary=process.argv[2],screenshot=process.argv[3];
+const binary=process.argv[2],screenshot=process.argv[3],browserDir=process.argv[4];
 assert.ok(binary&&screenshot,"usage: node workbench-browser.mjs <built-api> <screenshot>");
 const token="test-only-prefill-workbench-local-token-123";
 const directory=await mkdtemp(join(tmpdir(),"prefill-browser-"));
-let server,chrome,ws;
+let server,chrome,ws,staticServer;
 const pending=new Map(),errors=[],requests=[];
 let sequence=0;
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
@@ -54,6 +55,17 @@ try{
     env:{...process.env,PREFILL_LAB_API_TOKEN:token},stdio:["ignore","ignore","pipe"]
   });
   const [,port]=await outputMatch(server,/listening on http:\/\/127\.0\.0\.1:(\d+)/,"local API");
+  let pagePort=port;
+  if(browserDir){
+    const files=new Map([["/","index.html"],["/assets/workbench.css","assets/workbench.css"],["/assets/workbench.mjs","assets/workbench.mjs"],["/assets/trace.mjs","assets/trace.mjs"],["/assets/browser-worker.js","assets/browser-worker.js"],["/assets/wasm_exec.js","assets/wasm_exec.js"],["/assets/prefill.wasm","assets/prefill.wasm"]]);
+    staticServer=createServer(async(req,res)=>{
+      const file=files.get(req.url);
+      if(req.method!=="GET"||!file){res.writeHead(404);res.end();return}
+      const type=file.endsWith(".wasm")?"application/wasm":file.endsWith(".css")?"text/css":file.endsWith(".html")?"text/html":"text/javascript";
+      try{res.writeHead(200,{"Content-Type":type});res.end(await readFile(join(browserDir,file)))}catch{res.end()}
+    });
+    await new Promise(resolve=>staticServer.listen(0,"127.0.0.1",resolve));pagePort=staticServer.address().port;
+  }
   chrome=spawn(process.env.CHROME_BIN||"google-chrome",[
     "--headless=new","--no-sandbox","--disable-dev-shm-usage","--disable-gpu","--disable-background-networking",
     "--no-first-run","--remote-debugging-port=0","--user-data-dir="+join(directory,"chrome"),"about:blank"
@@ -77,10 +89,23 @@ try{
   await new Promise((resolve,reject)=>{ws.addEventListener("open",resolve,{once:true});ws.addEventListener("error",reject,{once:true})});
   await command("Page.enable");await command("Runtime.enable");await command("Network.enable",{maxPostDataSize:2097152});
   await command("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
-  await command("Page.navigate",{url:"http://127.0.0.1:"+port+"/"});
+  await command("Page.navigate",{url:"http://127.0.0.1:"+pagePort+"/"});
   await waitPage("document.readyState==='complete'&&document.querySelectorAll('.fleet').length===3","workbench startup");
   assert.equal(await evalPage("document.getElementById('record-count').textContent"),"96");
-  await value("token",token);await click("run");
+  if(browserDir){
+    assert.equal(await evalPage("document.getElementById('token').hidden"),true);
+    // Exact semantic parity with the native handler on an authenticated
+    // synthetic experiment, including split-stage prices.
+    const fixture=JSON.parse(await readFile("examples/twin-api.json","utf8"));
+    const nativeResult=await fetch("http://127.0.0.1:"+port+"/v1/twin",{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(fixture)});
+    assert.equal(nativeResult.status,200);
+    const actual=await evalPage("new Promise((resolve,reject)=>{const w=new Worker('/assets/browser-worker.js');w.onmessage=({data})=>{w.terminate();resolve(data)};w.onerror=()=>{w.terminate();reject(new Error('Worker error'))};w.postMessage("+JSON.stringify({path:"/v1/twin",body:JSON.stringify(fixture)})+")})");
+    assert.equal(actual.status,200);assert.deepEqual(actual.body,await nativeResult.json());
+    console.log("Browser Go WASM exact native Twin response parity passed.");
+  }else await value("token",token);
+  // Explicitly select two policies for a bounded 12-scenario browser test.
+  await evalPage("document.querySelectorAll('#policies input').forEach((el,i)=>el.checked=i<2);true");
+  await click("run");
   await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')","demo twin replay");
   assert.equal(await evalPage("document.querySelectorAll('#result-body tbody tr').length"),6);
   assert.ok(await evalPage("document.querySelector('svg.chart')!==null&&document.getElementById('fingerprint').textContent.includes('SHA-256')"));
@@ -108,11 +133,15 @@ try{
   await waitPage("document.getElementById('trace-status').textContent.includes('2 records ready')","local anonymized file import");
   await click("run");
   await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')","imported-trace replay");
-  const submitted=requests.at(-1)?.trace;
-  assert.ok(submitted,"captured actual submitted workload");
-  assert.deepEqual(submitted.map(r=>r.tenant),["tenant-1","tenant-1"]);
-  assert.deepEqual(submitted.map(r=>r.prefix_blocks),[[1,2],[1,3]]);
-  assert.equal(JSON.stringify(submitted).includes("synthetic-private-name"),false);
+  if(browserDir){
+    assert.equal(requests.length,0,"browser mode must not submit a remote Twin request");
+  }else{
+    const submitted=requests.at(-1)?.trace;
+    assert.ok(submitted,"captured actual submitted workload");
+    assert.deepEqual(submitted.map(r=>r.tenant),["tenant-1","tenant-1"]);
+    assert.deepEqual(submitted.map(r=>r.prefix_blocks),[[1,2],[1,3]]);
+    assert.equal(JSON.stringify(submitted).includes("synthetic-private-name"),false);
+  }
 
   await evalPage("document.querySelector('.calibration summary').click()");
   await value("prefill-samples","10,20\n20,30\n30,40");
@@ -126,13 +155,23 @@ try{
   await command("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
   assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true);
   assert.equal(errors.length,0,errors.join("\n"));
-  console.log("Real browser: authenticated twin, chart/table, localized burst carryover, anonymized import, calibration, 1440px/390px overflow checks passed.");
+  if(browserDir){
+    await value("fleet-2-prefillPrice","4");await value("fleet-2-price","1");await click("run");
+    await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')","stage-scoped pricing run");
+    // Cancellation occurs synchronously before the worker can report.
+    await evalPage("document.getElementById('run').click();document.getElementById('cancel').click();true");
+    await waitPage("document.getElementById('status').textContent.includes('Run cancelled')","worker cancellation");
+    assert.equal(await evalPage("document.getElementById('download').disabled"),false);
+    assert.equal(requests.length,0);
+  }
+  console.log("Real browser "+(browserDir?"WASM":"native")+": twin, chart/table, localized burst carryover, anonymized import, calibration, 1440px/390px overflow checks passed.");
 }finally{
   if(ws)ws.close();
   for(const p of pending.values())clearTimeout(p.timer);
   pending.clear();
   chrome?.kill();
   server?.kill();
+  staticServer?.close();
   await pause(200);
   await rm(directory,{recursive:true,force:true,maxRetries:3,retryDelay:200});
 }

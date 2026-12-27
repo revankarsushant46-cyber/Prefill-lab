@@ -86,3 +86,5 @@ h1{font-size:clamp(1.45rem,2.15vw,2.2rem);letter-spacing:-.033em;margin:0;font-w
 .phase-evidence{margin-top:23px}.phase-evidence h3{font-size:1rem;margin:0 0 8px;font-weight:700;letter-spacing:-.015em}.phase-evidence .chart-note{margin-bottom:12px}
 
 @media(min-width:641px){.sidebar{max-height:calc(100vh - 64px);overflow:auto}}
+
+[hidden]{display:none!important}.local-status>.runtime-label{background:none;width:auto;height:auto;border-radius:0}

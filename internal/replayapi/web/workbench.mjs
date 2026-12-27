@@ -1,16 +1,17 @@
 import {MAX_BYTES, demoTrace, parseAndAnonymize, traceStats} from "/assets/trace.mjs";
 
 const $ = id => document.getElementById(id);
+const browserLocal=document.documentElement.dataset.runtime==="wasm";
 const state = {trace:demoTrace(), scale:500000, report:null, fit:null, active:null, revision:0};
 const fleetDefaults = [
-  {name:"Nominal fleet",tag:"Colocated baseline",replicas:8,split:0,kv:32768,batch:24,cache:4096,price:2},
-  {name:"Capacity loss",tag:"Sustained unavailable replicas",replicas:6,split:0,kv:16384,batch:24,cache:4096,price:2},
-  {name:"Split serving",tag:"Prefill + decode pools",replicas:8,split:4,kv:32768,batch:24,cache:4096,price:2}
+  {name:"Nominal fleet",tag:"Colocated baseline",replicas:8,split:0,kv:32768,batch:24,cache:4096,price:2,prefillPrice:2},
+  {name:"Capacity loss",tag:"Sustained unavailable replicas",replicas:6,split:0,kv:16384,batch:24,cache:4096,price:2,prefillPrice:2},
+  {name:"Split serving",tag:"Prefill + decode pools",replicas:8,split:4,kv:32768,batch:24,cache:4096,price:2,prefillPrice:2}
 ];
 const numericFields = [
   ["replicas","Replicas",1,16,1],["split","Prefill-only",0,15,1],
   ["kv","Active KV tokens",0,1099511627776,1],["batch","Batch",1,128,1],
-  ["cache","Reusable blocks",0,8192,1],["price","USD / replica-hour",0.000001,100,0.01]
+  ["cache","Reusable blocks",0,8192,1],["price","USD / replica-hour",0.000001,100,0.000001],["prefillPrice","Prefill USD / replica-hour",0.000001,100,0.000001]
 ];
 const fmt = n => Number(n).toLocaleString("en-US",{maximumFractionDigits:2});
 const ms = n => Number(n/1000).toLocaleString("en-US",{maximumFractionDigits:3})+" ms";
@@ -30,6 +31,8 @@ function setBusy(kind) {
 function renderDiagram(card,index) {
   const con=card.querySelector(".fleet-diagram");
   con.replaceChildren();
+  const prefillField=$("fleet-"+index+"-prefillPrice");
+  if(prefillField){const active=Number($("fleet-"+index+"-split").value)>0;prefillField.parentElement.hidden=!active;prefillField.disabled=!active;$("fleet-"+index+"-price").labels[0].textContent=active?"Decode USD / replica-hour":"USD / replica-hour";}
   const count=Number($("fleet-"+index+"-replicas").value);
   const split=Number($("fleet-"+index+"-split").value);
   if(!Number.isInteger(count)||count<1||count>16||!Number.isInteger(split)||split<0||split>=count){
@@ -85,7 +88,9 @@ function payload() {
     const val=(key,min,max,int=true)=>readNumber("fleet-"+i+"-"+key,min,max,int);
     const replicas=val("replicas",1,16),split=val("split",0,15);
     if(split>=replicas)throw new Error(f.name+" must leave at least one decode replica.");
-    return {name:f.name,replica_hourly_cost_microusd:Math.round(val("price",0.000001,100,false)*1000000),
+    const price=Math.round(val("price",0.000001,100,false)*1000000);
+    const pricing=split?{prefill_hourly_cost_microusd:Math.round(val("prefillPrice",0.000001,100,false)*1000000),decode_hourly_cost_microusd:price}:{replica_hourly_cost_microusd:price};
+    return {name:f.name,...pricing,
       overrides:{replicas,prefill_replicas:split,active_kv_tokens_per_replica:val("kv",0,1099511627776),
         batch_size:val("batch",1,128),cache_blocks_per_replica:val("cache",0,8192)}};
   });
@@ -108,13 +113,27 @@ function payload() {
   }
   return experiment;
 }
+function runWorker(path,body,signal){
+  return new Promise((resolve,reject)=>{
+    const worker=new Worker("/assets/browser-worker.js"), timeout=setTimeout(()=>finish(new Error("Browser simulation deadline reached.")),30000);
+    let done=false;
+    const abort=()=>finish(new DOMException("Cancelled","AbortError"));
+    function finish(error,value){if(done)return;done=true;clearTimeout(timeout);signal.removeEventListener("abort",abort);worker.terminate();if(error)reject(error);else resolve(value)}
+    signal.addEventListener("abort",abort,{once:true});
+    worker.onmessage=({data})=>{if(data.error)finish(new Error(data.error));else if(data.status!==200)finish(new Error(data.body?.detail||"Simulation rejected the request."));else finish(null,data.body)};
+    worker.onerror=()=>finish(new Error("Unable to start browser simulation runtime."));
+    if(signal.aborted){abort();return}
+    worker.postMessage({path,body:JSON.stringify(body)});
+  });
+}
 async function api(path,body,kind) {
   if(state.active)throw new Error("An experiment is already running.");
   const token=$("token").value.trim();
-  if(token.length<32){$("token").focus();throw new Error("Enter your local API bearer token (32+ characters).")}
+  if(!browserLocal&&token.length<32){$("token").focus();throw new Error("Enter your local API bearer token (32+ characters).")}
   const controller=new AbortController();
   state.active=controller;setBusy(kind);
   try{
+    if(browserLocal)return await runWorker(path,body,controller.signal);
     const response=await fetch(path,{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},
       body:JSON.stringify(body),signal:controller.signal,cache:"no-store",credentials:"omit"});
     let result;
@@ -227,6 +246,13 @@ function showReport(report) {
   renderCondition(0);$("download").disabled=false;
 }
 buildFleets();
+if(browserLocal){
+  $("token").hidden=true;$("token").disabled=true;$("token-label").hidden=true;$("connection-hint").hidden=true;$("wasm-note").hidden=false;
+  $("connection-badge").textContent="Browser runtime";$("connection-badge").className="badge connected";
+  $("runtime-label").textContent="Browser-local virtual clock";
+  status("Run the actual simulator here in your browser. No API token required.");
+  $("source-version").hidden=false;
+}
 showTrace("Synthetic demo: no customer data.");
 $("demo").addEventListener("click",()=>{state.trace=demoTrace();showTrace("Synthetic demo restored. No customer data.")});
 $("trace-file").addEventListener("change",async e=>{
