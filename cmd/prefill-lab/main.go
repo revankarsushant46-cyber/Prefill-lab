@@ -69,6 +69,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags.IntVar(&config.CacheBlocks, "cache-blocks", config.CacheBlocks, "reusable prefix blocks per replica (0 disables reuse)")
 	flags.IntVar(&config.BlockTokens, "block-tokens", config.BlockTokens, "tokens per prefix block")
 	flags.IntVar(&config.PrefillBudget, "prefill-budget", config.PrefillBudget, "maximum prefill tokens per replica iteration")
+	flags.IntVar(&config.MixedPrefillBudget, "mixed-prefill-budget", config.MixedPrefillBudget, "cap prefill tokens during colocated decode iterations (0 inherits regular budget)")
 	flags.Int64Var(&config.PrefillPerSecond, "prefill-rate", config.PrefillPerSecond, "prefill tokens per second per replica")
 	flags.Int64Var(&config.StepOverheadUS, "step-overhead-us", config.StepOverheadUS, "fixed overhead per iteration in microseconds")
 	flags.Int64Var(&config.DecodeStepUS, "decode-step-us", config.DecodeStepUS, "time to decode one token per active decoding request in a batch")

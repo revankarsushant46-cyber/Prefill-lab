@@ -105,6 +105,7 @@
       <div class="fleet-list" id="fleet-list"></div>
       <details class="advanced-config"><summary><div><strong>Model timing and service objectives</strong><small>Prefill, decode and TTFT / E2E / streaming thresholds</small></div><svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></summary><div class="model-strip">
         <div><label for="prefill-rate">Prefill tokens/s</label><input id="prefill-rate" type="number" min="1" max="1000000000" value="24000"></div>
+        <div><label for="mixed-prefill-budget">Mixed prefill cap (tokens, 0 off)</label><input id="mixed-prefill-budget" type="number" min="0" max="768" value="0"></div>
         <div><label for="overhead">Step overhead (µs)</label><input id="overhead" type="number" min="0" max="1000000000" value="250"></div>
         <div><label for="decode-step">Decode step (µs)</label><input id="decode-step" type="number" min="1" max="1000000000" value="1000"></div>
         <div><label for="ttft-slo">TTFT SLO (ms)</label><input id="ttft-slo" type="number" min="1" max="1000000" value="250"></div>

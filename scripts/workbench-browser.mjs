@@ -234,15 +234,18 @@ try{
 
   await evalPage("document.querySelector('.workflow [data-view=configure]').click();document.querySelector('.advanced-config summary').click();document.querySelector('.calibration summary').click()");
   await click("kv-fit-routing");
+  await value("mixed-prefill-budget","1");
   await value("worst-gap-slo","1");
   await click("run");
   await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')","worst-gap SLO replay");
   assert.equal(await evalPage("[...document.querySelectorAll('.slo-table tbody tr')].every(r=>r.children[5].textContent==='2')"),true,"both imported two-token requests miss 1us gap target on every fleet");
-  if(!browserDir){assert.equal(requests.at(-1).config.worst_gap_target_us,1);assert.equal(requests.at(-1).config.kv_fit_routing,1)}
+  if(!browserDir){assert.equal(requests.at(-1).config.worst_gap_target_us,1);assert.equal(requests.at(-1).config.kv_fit_routing,1);assert.equal(requests.at(-1).config.mixed_prefill_tokens_per_step,1)}
   assert.equal(await evalPage("[...document.querySelectorAll('.memory-table tbody tr')].every(r=>r.textContent.includes('ingress'))"),true);
+  assert.equal(await evalPage("[...document.querySelectorAll('.pacing-table tbody tr')].filter(r=>!r.textContent.includes('Split serving')).every(r=>r.textContent.includes('1 token'))"),true);
   await click("kv-fit-routing");
   await evalPage("document.querySelector('.workflow [data-view=configure]').click()");
   await value("worst-gap-slo","0");
+  await value("mixed-prefill-budget","0");
   await value("prefill-samples","10,20\n20,30\n30,40");
   await value("decode-samples","15,15,15");
   await click("fit");

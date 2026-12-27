@@ -26,6 +26,8 @@ type Result struct {
 	SimulatedUS        int64               `json:"simulated_us"`
 	ReplicaBusyPct     float64             `json:"replica_busy_pct"`
 	Iterations         int64               `json:"iterations"`
+	MixedBatchSteps    int64               `json:"mixed_batch_steps,omitempty"`
+	MixedPrefillLimitedSteps int64         `json:"mixed_prefill_limited_steps,omitempty"`
 	RouteCacheLookups  int64               `json:"routing_cache_lookups"`
 	ActiveKV           ActiveKVResult      `json:"active_kv"`
 	TokenSpacing       *TokenSpacingResult `json:"token_spacing,omitempty"`
