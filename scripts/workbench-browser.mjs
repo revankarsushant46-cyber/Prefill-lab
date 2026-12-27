@@ -137,6 +137,8 @@ try{
   assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true);
   const shot=await command("Page.captureScreenshot",{format:"png",fromSurface:true});
   await writeFile(screenshot,Buffer.from(shot.data,"base64"));
+  await evalPage("document.querySelector('.results').scrollIntoView({block:'start',behavior:'instant'})");
+  const chartShot=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-chart.png"),Buffer.from(chartShot.data,"base64"));
 
   await evalPage("document.querySelector('.workflow [data-view=scenario]').click()");
   await click("localized"); // restore whole-trace mode for the tiny imported fixture
@@ -175,6 +177,8 @@ try{
     assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true,view+" width");
   }
   const mobileShot=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-mobile.png"),Buffer.from(mobileShot.data,"base64"));
+  await evalPage("document.querySelector('.decision-banner').scrollIntoView({block:'center',behavior:'instant'})");
+  const mobileResult=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-mobile-result.png"),Buffer.from(mobileResult.data,"base64"));
   assert.equal(errors.length,0,errors.join("\n"));
   if(browserDir){
     await evalPage("document.querySelector('.workflow [data-view=configure]').click()");

@@ -27,7 +27,7 @@ function showView(view){
 function status(text,kind="") {$("status").textContent=text;$("status").className="status-message"+(kind?" "+kind:"")}
 function dirty() {
   state.revision++;
-  if (state.report && !state.active) status("Inputs changed. The chart and export still belong to the previous completed experiment.");
+  if (state.report && !state.active) status("Inputs changed. The decision, chart and export belong to the previous completed experiment.");
 }
 function setBusy(kind) {
   $("run").disabled=!!kind;$("run-configure").disabled=!!kind;
@@ -139,7 +139,7 @@ function runWorker(path,body,signal){
 async function api(path,body,kind) {
   if(state.active)throw new Error("An experiment is already running.");
   const token=$("token").value.trim();
-  if(!browserLocal&&token.length<32){$("token").focus();throw new Error("Enter your local API bearer token (32+ characters).")}
+  if(!browserLocal&&token.length<32){$("credentials").open=true;$("token").focus();throw new Error("Enter your local API bearer token (32+ characters).")}
   const controller=new AbortController();
   state.active=controller;setBusy(kind);
   try{
@@ -149,10 +149,10 @@ async function api(path,body,kind) {
     let result;
     try{result=await response.json()}catch{throw new Error("The local API returned an invalid response.")}
     if(!response.ok){
-      if(response.status===401){$("connection-badge").textContent="Token rejected";$("connection-badge").className="badge"}
+      if(response.status===401){$("credentials").open=true;$("connection-badge").textContent="Token rejected";$("connection-badge").className="badge"}
       throw new Error(result.detail||"Local API request failed ("+response.status+").");
     }
-    $("connection-badge").textContent="Authenticated";$("connection-badge").className="badge connected";
+    $("connection-badge").textContent="Authenticated";$("connection-badge").className="badge connected";$("credentials").open=false;
     return result;
   }finally{if(state.active===controller){state.active=null;setBusy(null)}}
 }
@@ -321,9 +321,9 @@ $("case-reset").addEventListener("click",()=>{
   renderDecision();
 });
 if(browserLocal){
-  $("token").hidden=true;$("token").disabled=true;$("token-label").hidden=true;$("connection-hint").hidden=true;$("wasm-note").hidden=false;
+  $("credentials").hidden=true;$("token").hidden=true;$("token").disabled=true;$("token-label").hidden=true;$("connection-hint").hidden=true;$("wasm-note").hidden=false;
   $("connection-badge").textContent="Browser runtime";$("connection-badge").className="badge connected";
-  $("runtime-label").textContent="Browser-local virtual clock";
+  $("runtime-label").textContent="Browser-local";
   status("Run the actual simulator here in your browser. No API token required.");
   $("source-version").hidden=false;
 }
@@ -357,7 +357,7 @@ $("run").addEventListener("click",async()=>{
     status("Computing deterministic replays. No partial report will replace the last result.");
     const out=await api("/v1/twin",req,"twin");showReport(out);window.scrollTo({top:0,behavior:"instant"});
     const n=out.conditions.reduce((s,c)=>s+c.scenarios.length,0);
-    status(n+" scenarios completed. These results are virtual-clock estimates."+(revision!==state.revision?" Inputs changed during the run; this is the earlier experiment.":""),"done");
+    status(n+" scenarios completed. These results are virtual-clock estimates."+(revision!==state.revision?" Inputs changed during the run; the decision and chart show the earlier experiment.":""),"done");
   }catch(err){status(err.name==="AbortError"?"Run cancelled. Previous report remains available.":err.message,err.name==="AbortError"?"":"error")}
 });
 $("cancel").addEventListener("click",()=>state.active?.abort());

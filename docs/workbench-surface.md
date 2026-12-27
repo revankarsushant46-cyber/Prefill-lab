@@ -20,3 +20,9 @@ The diagram is explicitly illustrative; the histogram and all reports use
 actual input metadata or simulation. The robust decision compares a single
 fleet and policy across conditions and shows exact-tie plans instead of
 arbitrarily choosing one. The browser uses only the existing bounded engine.
+
+Review pass: actual Chromium native and WASM desktop/mobile captures
+revealed redundant runtime status space. Compact authentication disclosure,
+shorten the example banner and header status, preserve mobile assumptions
+link, and label previous decisions stale when inputs change. Recapture
+before final publication.

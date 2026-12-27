@@ -93,7 +93,11 @@ meets the chosen floor in every condition. Among those qualifying plans, it
 finds the exact minimum worst-condition modeled cost per SLO-compliant
 request (integer rationals; rounded display cannot break ties). This is a
 conservative planning criterion, not a hardware guarantee, cloud bill,
-probabilistic forecast or measured service performance. No qualifying
+probabilistic forecast or measured service performance. The tested synthetic
+example (two policies, normal and 2× traffic, 95% coverage) qualified six
+of six plans and selected six replicas with least-work routing at a rounded
+worst-condition modeled cost of $0.000018 per compliant request. This result
+is specific to the included synthetic inputs and pricing assumptions. No qualifying
 plans means no recommendation. Adjust the coverage floor on the completed
 report without rerunning; raw JSON export preserves the original engine report.
 

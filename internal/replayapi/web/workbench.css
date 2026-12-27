@@ -201,3 +201,28 @@ h1{font-size:2rem;font-weight:760;letter-spacing:-.035em}
  .results .section-head .button{font-size:.8125rem;height:38px}.results .section-head{gap:12px}
  .step-actions{flex-wrap:wrap}.step-actions button{flex:1}
 }
+
+/* Review pass: keep the task in the viewport, not duplicated runtime chrome. */
+.run-status{align-items:start}
+.runtime-panel details{margin-top:7px}
+.runtime-panel details summary{cursor:pointer;font-size:.8125rem;color:var(--accent-dark);font-weight:650}
+.runtime-panel details label{font-size:.8125rem;margin:5px 0 3px}
+.runtime-panel details input{padding:7px 9px}
+.runtime-panel p{margin-top:4px}
+.case-banner{padding:20px 25px;grid-template-columns:minmax(0,1fr) 320px;gap:25px}
+.case-banner h2{font-size:1.5rem;margin-bottom:5px;max-width:none}
+.case-banner p{font-size:.9375rem;margin-bottom:12px;max-width:80ch;line-height:1.45}
+.case-label{margin-bottom:5px}
+.case-diagram svg{width:100%;max-width:310px}
+@media(max-width:1000px){.case-banner{grid-template-columns:minmax(0,1fr) 260px;gap:18px}}
+@media(max-width:720px){
+ .topbar{display:flex;gap:9px;padding:0 12px}
+ .brand{gap:5px;flex-shrink:0}.brand svg{width:23px}.brand strong{font-size:.9375rem}.brand span{font-size:.6875rem}
+ .local-status{margin-left:auto;font-size:.6875rem;text-align:left;max-width:none;gap:5px;white-space:nowrap}
+ .local-status>span:first-child{width:6px;height:6px}
+ .text-link{display:block;font-size:.6875rem;white-space:nowrap}
+ .case-banner{grid-template-columns:1fr;padding:19px 17px;gap:10px}
+ .case-banner h2{font-size:1.35rem}.case-banner p{font-size:.9375rem}
+ .runtime-panel{padding:8px 12px}.runtime-panel .section-head h2{font-size:.8125rem}
+ .runtime-panel p{font-size:.75rem}
+}
