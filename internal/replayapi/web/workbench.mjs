@@ -241,11 +241,18 @@ function chart(condition){
     if(!grouped.has(key))grouped.set(key,[]);
     grouped.get(key).push(s);
   }
+  const labels=[];
   for(const group of grouped.values()){
     const s=group[0],x=mapX(s.modeled_cost_per_slo_request_microusd_ceil),y=mapY(s.result.ttft.p95_us);
     const p=svg("circle",{cx:x,cy:y,r:5,class:group.some(p=>p.pareto)?"frontier":"dot"});
     p.append(svg("title",{},group.map(p=>"#"+p.id+" "+p.fleet+" "+p.result.policy).join(", ")));chart.append(p);
-    chart.append(svg("text",{x:x>660?x-8:x+8,y:y-7,"text-anchor":x>660?"end":"start",class:"point-label"},group.map(p=>"#"+p.id).join(", ")));
+    // Preserve exact plotted positions. Near-coincident display-space
+    // labels join one annotation instead of overprinting each other.
+    const ids=group.map(p=>"#"+p.id),near=labels.find(l=>Math.abs(x-l.x)<18&&Math.abs(y-l.y)<12);
+    if(near)near.ids.push(...ids);else labels.push({x,y,ids});
+  }
+  for(const {x,y,ids} of labels){
+    chart.append(svg("text",{x:x>660?x-8:x+8,y:y-9,"text-anchor":x>660?"end":"start",class:"point-label"},ids.join(", ")));
   }
   return chart;
 }
@@ -253,7 +260,7 @@ function renderCondition(i){
   const condition=state.report.conditions[i];
   [...$("conditions").children].forEach((b,j)=>b.setAttribute("aria-pressed",String(i===j)));
   const body=$("result-body");body.replaceChildren(chart(condition));
-  const summary=element("p","Blue: cost/SLO Pareto frontier. Gray: other eligible plans. Overlapping points are grouped; the table includes every plan, including those meeting no SLO.", "chart-note");
+  const summary=element("p","Blue: full-objective Pareto frontier, evaluated on exact costs, TTFT, completion, SLO goodput and TPOT when available. This chart is a two-axis projection with rounded-up cost; gray shows other eligible plans. Near-overlapping labels are grouped. The table includes every plan, even those meeting no SLO.", "chart-note");
   body.append(summary);
   const table=element("table");table.setAttribute("aria-label",condition.condition.name+" simulated results");
   const head=element("thead"),hr=element("tr");

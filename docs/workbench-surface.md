@@ -26,3 +26,6 @@ revealed redundant runtime status space. Compact authentication disclosure,
 shorten the example banner and header status, preserve mobile assumptions
 link, and label previous decisions stale when inputs change. Recapture
 before final publication.
+
+Second visual pass: grouped near-coincident display-space plot labels without
+moving measured virtual-clock coordinates; scroll margin clears sticky header.

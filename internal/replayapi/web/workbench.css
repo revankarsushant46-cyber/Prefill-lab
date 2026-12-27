@@ -226,3 +226,7 @@ h1{font-size:2rem;font-weight:760;letter-spacing:-.035em}
  .runtime-panel{padding:8px 12px}.runtime-panel .section-head h2{font-size:.8125rem}
  .runtime-panel p{font-size:.75rem}
 }
+
+.results,#model-notes{scroll-margin-top:80px}
+
+@media(max-width:720px){.table-wrap{padding-bottom:2px;scrollbar-color:#a7b9ca #edf1f6}}

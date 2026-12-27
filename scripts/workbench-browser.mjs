@@ -134,6 +134,7 @@ try{
   assert.equal(await evalPage("document.querySelectorAll('.phase-table tbody tr').length"),6);
   await evalPage("document.getElementById('conditions').children[1].click()");
   assert.ok(await evalPage("document.querySelector('.phase-evidence').textContent.includes('200 ms')"));
+  assert.equal(await evalPage("[...document.querySelectorAll('.point-label')].some(el=>el.textContent.includes(', '))"),true,"near-coincident chart labels group");
   assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true);
   const shot=await command("Page.captureScreenshot",{format:"png",fromSurface:true});
   await writeFile(screenshot,Buffer.from(shot.data,"base64"));
