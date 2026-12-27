@@ -79,6 +79,25 @@ real headless Chrome run with synthetic data, including desktop and mobile
 layout overflow, uploaded trace pseudonyms, calibration and actual report
 rendering. The browser job also attaches a rendered demo screenshot.
 
+## Browser-local WebAssembly edition
+
+Build the same Go simulator as a static browser worker (Go 1.25+, Bash):
+
+```sh
+bash scripts/build-browser.sh dist
+```
+
+Serve `dist/` using an ordinary HTTP static server; opening the HTML file
+directly is not supported. The worker loads only its local runtime files,
+then performs the same bounded Twin and calibration computations in-process.
+No bearer token, remote API, provider calls, trace upload, or persistent
+storage are needed. Cancel terminates the worker; the UI also enforces a
+30-second deadline. The compiled runtime and source SHA are uploaded by
+CI only after actual Chromium parity (the result equals the native Go API
+on the same synthetic fixture), interaction, cancel and responsive checks.
+This remains a virtual-clock simulation, not a physical GPU test. The
+native local API remains available unchanged with its bearer-token guard.
+
 ## Local replay API
 
 Integrate the exact same simulation engine with your own dashboard, CI

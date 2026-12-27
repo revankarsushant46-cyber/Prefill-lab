@@ -50,3 +50,16 @@ jobs:
           name: prefill-workbench-smoke
           path: ${{ runner.temp }}/prefill-workbench.png
           if-no-files-found: error
+
+      - run: bash scripts/build-browser.sh "$RUNNER_TEMP/prefill-browser"
+      - run: node scripts/workbench-browser.mjs "$RUNNER_TEMP/prefill-api" "$RUNNER_TEMP/prefill-browser.png" "$RUNNER_TEMP/prefill-browser"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prefill-browser-runtime
+          path: ${{ runner.temp }}/prefill-browser
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prefill-browser-wasm-smoke
+          path: ${{ runner.temp }}/prefill-browser.png
+          if-no-files-found: error
