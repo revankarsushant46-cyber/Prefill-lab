@@ -101,6 +101,18 @@ is specific to the included synthetic inputs and pricing assumptions. No qualify
 plans means no recommendation. Adjust the coverage floor on the completed
 report without rerunning; raw JSON export preserves the original engine report.
 
+## SLO failure attribution
+
+Each result now counts distinct failed requests, overlapping individual
+TTFT/E2E/TPOT misses, multi-criterion misses and exact failed-criterion
+patterns (a bounded seven-key histogram). A request is counted once in
+`any`, so `requests - slo_met == slo_failures.any`. Individual columns
+can overlap; TPOT is evaluated only when enabled and when at least two
+output tokens exist. The workbench exposes the actual counts for each
+fleet/policy in Compare; disabling TPOT changes neither latency nor
+failure counts for other criteria. All values are modeled, not GPU
+observations.
+
 ## Asymmetric active KV budgets
 
 Split serving can use different memory budgets for prefill and decode

@@ -117,6 +117,7 @@ try{
   await click("run");
   await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')","demo twin replay");
   assert.equal(await evalPage("document.querySelectorAll('#result-body > .table-wrap tbody tr').length"),6);
+  assert.equal(await evalPage("document.querySelectorAll('.slo-table tbody tr').length"),6);
   // Wide monitors should use the available width, not centered max-width
   // content. Header and workflow follow the same bounded edge gutter.
   for(const width of [1920,2560]){
