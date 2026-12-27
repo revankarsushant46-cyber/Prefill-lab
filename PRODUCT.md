@@ -7,7 +7,7 @@ scheduling, fleet capacity and memory pressure before deploying hardware.
 **Job:** choose one fixed fleet and routing policy that satisfies the desired
 coverage under each modeled traffic condition, then compare exact
 worst-condition cost per compliant request. Replay the same metadata trace against explicit fleet options,
-stress arrival spacing, inspect latency, SLO goodput and estimated cost,
+stress arrival spacing and declared adverse compute/fabric timings, inspect latency, SLO goodput and estimated cost,
 and reproduce that experiment through the CLI or API.
 
 **Proof:** real virtual-clock engine, explicit simulator assumptions,

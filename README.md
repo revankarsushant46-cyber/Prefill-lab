@@ -101,6 +101,42 @@ is specific to the included synthetic inputs and pricing assumptions. No qualify
 plans means no recommendation. Adjust the coverage floor on the completed
 report without rerunning; raw JSON export preserves the original engine report.
 
+## Timing sensitivity experiments
+
+Optional Twin condition fields model deterministic adverse timings,
+independently of arrival compression. `prefill_rate_scale_ppm` and
+`fabric_rate_scale_ppm` accept 100,000–1,000,000 (10–100% throughput),
+and `decode_step_scale_ppm` accepts 1,000,000–5,000,000 (100–500% of
+nominal decode compute duration). Omission means 100%; an unchanged
+baseline is required. Conditions must have unique names and effective
+factor combinations. Throughput is rounded down and duration up to
+integer model units; invalid effective timings reject the whole
+experiment. Fabric scale affects only split-serving configurations.
+Prices, topology, capacity, SLOs, fixed iteration overhead and fabric
+propagation latency remain unchanged.
+
+In the visual workstation, select traffic pressure and turn on
+**Include slower compute and fabric**. The default adverse case keeps
+70% of prefill rate, 150% of decode duration and 50% of split throughput,
+and replays the same pressure condition. It is additional to nominal
+and arrival-only conditions, not a replacement; the existing 32-scenario
+and aggregate token-work limits still apply. The response returns the
+actually simulated effective `config` plus unchanged nominal
+`fleet_config` on stressed rows. The minimax selector verifies effective
+timings and nominal allocation before comparing one fixed plan across
+conditions. Workload fingerprints intentionally identify arrivals and
+token/prefix records, not the timing model. This deterministic sensitivity
+case is not a confidence interval, probability of failure, GPU
+measurement, or claim about a real cloud provider.
+
+Analytic regression: a four-token request with 1µs overhead, 1M
+prefill tokens/s and 5µs decode completes in 11µs in the original
+model. Halving prefill throughput and doubling decode duration yields
+20µs under identical arrivals; both requests miss a 15µs completion SLO.
+A 0.5MiB split transfer at 1000MiB/s plus 10µs propagation is 510µs,
+versus 1010µs at half throughput. These are integer virtual-clock
+test fixtures, not hardware measurements.
+
 ## Browser-local WebAssembly edition
 
 Build the same Go simulator as a static browser worker (Go 1.25+, Bash):
@@ -236,9 +272,9 @@ curl -fsS http://127.0.0.1:8080/v1/twin \
 The envelope uses the same `trace`, base `config`, `policies`, and
 `expected_replay_sha256`. Add:
 
-- `conditions`: 1–4 named traffic conditions with distinct
-  `arrival_scale_ppm` from 100,000 to 1,000,000. Include the unmodified
-  1,000,000 baseline; 500,000 halves all inter-arrival spacing relative to
+- `conditions`: 1–4 named simulation conditions with distinct effective
+  factor combinations. `arrival_scale_ppm` is 100,000 to 1,000,000. Include
+  the unmodified 1,000,000 baseline (all timing factors neutral); 500,000 halves all inter-arrival spacing relative to
   the first arrival, preserving request order, token lengths and prefix
   relationships. This is a compressed counterfactual workload (not a
   guarantee of exactly double throughput or a recorded production burst).

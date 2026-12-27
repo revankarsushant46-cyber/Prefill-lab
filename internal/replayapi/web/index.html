@@ -77,6 +77,13 @@
         <label for="window-end">Window end (ms)</label><input id="window-end" type="number" min="0.01" step="0.001" value="300">
         <p>Relative to the first source arrival. Later spacing is preserved, shifted earlier by the removed time.</p>
       </div>
+      <label class="window-toggle"><input id="timing-stress" type="checkbox"> Include slower compute and fabric</label>
+      <div class="window-options" id="timing-stress-options" hidden>
+        <label for="stress-prefill">Prefill throughput (% of nominal)</label><input id="stress-prefill" type="number" min="10" max="100" step="1" value="70">
+        <label for="stress-decode">Decode step duration (% of nominal)</label><input id="stress-decode" type="number" min="100" max="500" step="1" value="150">
+        <label for="stress-fabric">Split-fabric throughput (% of nominal)</label><input id="stress-fabric" type="number" min="10" max="100" step="1" value="50">
+        <p>Adds a scenario at the selected arrival pressure, with slower model timings for the entire replay. Allocation, price and SLOs remain fixed. Fabric scaling affects split serving only.</p>
+      </div>
     </section>
     <section class="panel routing-panel">
       <h2>Routing policies</h2>
@@ -116,7 +123,7 @@
     </div>
     <div id="view-compare" class="workflow-view" hidden>
       <section class="panel decision-panel">
-        <div class="section-head"><div><h2>Fleet decision across traffic conditions</h2><p>One fixed fleet and policy must meet the coverage target in every modeled condition. Among qualifying plans, minimize the worst-condition cost per SLO-compliant request.</p></div><div class="decision-target"><label for="coverage-floor">Minimum SLO coverage (%)</label><input id="coverage-floor" type="number" min="1" max="100" step="1" value="95"></div></div>
+        <div class="section-head"><div><h2>Fleet decision across modeled conditions</h2><p>One fixed fleet and policy must meet the coverage target in every modeled condition. Among qualifying plans, minimize the worst-condition cost per SLO-compliant request.</p></div><div class="decision-target"><label for="coverage-floor">Minimum SLO coverage (%)</label><input id="coverage-floor" type="number" min="1" max="100" step="1" value="95"></div></div>
         <div id="decision-summary" aria-live="polite"><p>Run the experiment to see qualifying plans. No benchmark results are prefilled.</p></div>
       </section>
           <section class="panel results">

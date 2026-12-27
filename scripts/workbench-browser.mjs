@@ -104,6 +104,7 @@ try{
     // Exact semantic parity with the native handler on an authenticated
     // synthetic experiment, including split-stage prices.
     const fixture=JSON.parse(await readFile("examples/twin-api.json","utf8"));
+    fixture.conditions.push({name:"Timing stress parity",arrival_scale_ppm:1000000,prefill_rate_scale_ppm:500000,decode_step_scale_ppm:2000000,fabric_rate_scale_ppm:500000});
     const nativeResult=await fetch("http://127.0.0.1:"+port+"/v1/twin",{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(fixture)});
     assert.equal(nativeResult.status,200);
     const actual=await evalPage("new Promise((resolve,reject)=>{const w=new Worker('/assets/browser-worker.js');w.onmessage=({data})=>{w.terminate();resolve(data)};w.onerror=()=>{w.terminate();reject(new Error('Worker error'))};w.postMessage("+JSON.stringify({path:"/v1/twin",body:JSON.stringify(fixture)})+")})");
@@ -161,6 +162,29 @@ try{
   const chartShot=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-chart.png"),Buffer.from(chartShot.data,"base64"));
 
   await evalPage("document.querySelector('.workflow [data-view=scenario]').click()");
+  await click("timing-stress");
+  assert.equal(await evalPage("!document.getElementById('timing-stress-options').hidden"),true);
+  await evalPage("document.getElementById('timing-stress-options').scrollIntoView({block:'center',behavior:'instant'})");
+  const stressUI=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-stress-controls.png"),Buffer.from(stressUI.data,"base64"));
+  await value("stress-prefill","100");await value("stress-decode","100");await value("stress-fabric","100");
+  const beforeStress=requests.length;
+  await click("run");
+  await waitPage("document.getElementById('status').textContent.includes('at least one slower timing factor')","neutral timing factors rejected");
+  assert.equal(requests.length,beforeStress);
+  await value("stress-prefill","70");await value("stress-decode","150");await value("stress-fabric","50");
+  await click("run");
+  await waitPage("document.getElementById('status').textContent.includes('18 scenarios completed')","arrival plus timing stress replay");
+  assert.equal(await evalPage("document.querySelectorAll('.decision-table tbody tr').length"),6,"fixed fleet comparison survives timing stress");
+  assert.equal(await evalPage("document.getElementById('conditions').children.length"),3);
+  await evalPage("document.getElementById('conditions').children[2].click()");
+  assert.equal(await evalPage("document.getElementById('result-body').textContent.includes('prefill 70% throughput')&&document.getElementById('result-body').textContent.includes('decode 150% step duration')&&document.getElementById('result-body').textContent.includes('split fabric 50% throughput')"),true);
+  assert.equal(await evalPage("document.querySelectorAll('.phase-table tbody tr').length"),6);
+  console.log("Actual timing-stress fleet decision: "+await evalPage("document.querySelector('.decision-banner').textContent"));
+  if(!browserDir){const stress=requests.at(-1).conditions.at(-1);assert.equal(stress.prefill_rate_scale_ppm,700000);assert.equal(stress.decode_step_scale_ppm,1500000);assert.equal(stress.fabric_rate_scale_ppm,500000)}
+  await evalPage("document.querySelector('.results').scrollIntoView({block:'start',behavior:'instant'})");
+  const stressResult=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-stress-result.png"),Buffer.from(stressResult.data,"base64"));
+  await evalPage("document.querySelector('.workflow [data-view=scenario]').click()");
+  await click("timing-stress"); // preserve original 12-scenario import checks
   await click("localized"); // restore whole-trace mode for the tiny imported fixture
   const syntheticFile=join(directory,"fixture.jsonl");
   await writeFile(syntheticFile,
@@ -195,6 +219,7 @@ try{
   for(const view of ["scenario","configure","compare"]){
     await evalPage("document.querySelector('.workflow [data-view="+view+"]').click()");
     assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true,view+" width");
+    if(view==="scenario"){await click("timing-stress");assert.equal(await evalPage("document.documentElement.scrollWidth<=innerWidth"),true,"expanded timing controls on mobile");await click("timing-stress")}
   }
   const mobileShot=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-mobile.png"),Buffer.from(mobileShot.data,"base64"));
   await evalPage("document.querySelector('.decision-banner').scrollIntoView({block:'center',behavior:'instant'})");
