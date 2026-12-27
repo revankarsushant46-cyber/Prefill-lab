@@ -151,6 +151,83 @@ versus 15 µs simulated p95 completion; the two batch-size-two policy
 scenarios tie and both remain on the frontier. The actual entrypoint
 parity test compares all scenarios, objectives, witnesses and the fingerprint.
 
+### Infrastructure digital twin
+
+`POST /v1/twin` runs an authenticated bounded stress experiment using the
+same simulator. Start from the included [cost and traffic fixture](examples/twin-api.json):
+
+```sh
+curl -fsS http://127.0.0.1:8080/v1/twin \
+  -H "Authorization: Bearer $PREFILL_LAB_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @examples/twin-api.json
+```
+
+The envelope uses the same `trace`, base `config`, `policies`, and
+`expected_replay_sha256`. Add:
+
+- `conditions`: 1–4 named traffic conditions with distinct
+  `arrival_scale_ppm` from 100,000 to 1,000,000. Include the unmodified
+  1,000,000 baseline; 500,000 halves all inter-arrival spacing relative to
+  the first arrival, preserving request order, token lengths and prefix
+  relationships. This is a compressed counterfactual workload (not a
+  guarantee of exactly double throughput or a recorded production burst).
+- `fleets`: 1–4 named fleet options with required
+  `replica_hourly_cost_microusd` (1 to 100,000,000, supplied by the
+  operator), and optional `overrides` that adjust replicas, prefill split,
+  batch/cache/KV capacity, bypass, prefill budget, compute timing or
+  transfer throughput/latency. Workload block size and SLO thresholds
+  remain fixed. Reduced replicas model **sustained unavailable capacity**,
+  not timed failure detection, retry, failover or recovery.
+
+Conditions × fleets × policies must total at most 32 scenarios, with the
+same combined token-work, body, trace, concurrency and deadline bounds.
+A configuration that cannot admit an entire request under its active KV
+reservation is rejected before any replay. The service does not invent
+results for infeasible plans.
+
+The response reports each condition's transformed workload fingerprint, full
+model config, scenario metrics and **separate per-condition Pareto frontier**
+(TTFT/E2E, TPOT for multi-token outputs, SLO goodput, estimated USD cost per
+compliant request). Never rank different offered-load conditions on the same
+frontier. Scenarios with zero compliant requests report null cost per
+compliant request and are not recommended.
+
+Modeled cost is allocated replicas × simulated elapsed hours × supplied
+replica-hour price. It assumes all configured replicas are billed for the
+whole simulated interval regardless of utilization, ignores minimum billing,
+storage, network and transition costs, and is not an actual cloud bill.
+Big-integer rational comparisons avoid overflow and rounding-induced false
+ties; displayed micro-USD values are rounded upward. The example’s
+virtual-clock elapsed times, 111 µs baseline and 61 µs compressed, and
+costs are analytically checked, not measured GPU speed or actual prices.
+
+### Calibrate model timings from isolated-step observations
+
+`POST /v1/calibrate` takes `prefill` (2–32 objects with `tokens` and
+`elapsed_us`, at least two distinct token counts) plus `decode_elapsed_us`
+(1–32 isolated decode-step timings including fixed overhead).
+
+```sh
+curl -fsS http://127.0.0.1:8080/v1/calibrate \
+  -H "Authorization: Bearer $PREFILL_LAB_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data-binary @examples/calibrate-api.json
+```
+
+The fitted prefill rate uses a Theil–Sen median pairwise slope, fixed
+overhead uses the median intercept, and decode cost uses the median
+observed decode iteration less fitted overhead. The report provides
+rounded simulator parameters and mean/max absolute residuals computed
+against the integer-ceiling simulator equation, plus observed token-count
+range. Apply these parameter values to your base config (or a fleet
+override). The supplied fixture is deliberately synthetic and includes an
+outlier; its residual exposes that the linear model does not explain every
+sample. No live benchmark is run, and residuals are not confidence intervals,
+holdout verification or evidence that unmeasured operating points are accurate.
+Use isolated steps from a known, consistent batch/hardware configuration,
+then validate separately against recorded traffic.
+
 **Deployment boundary.** This implementation is for trusted loopback
 clients. It does not implement TLS, public identity/organizations, per-user
 quotas, durable experiment storage, billing, background jobs, or public

@@ -1,0 +1,29 @@
+{
+  "prefill": [
+    {
+      "tokens": 10,
+      "elapsed_us": 20
+    },
+    {
+      "tokens": 20,
+      "elapsed_us": 30
+    },
+    {
+      "tokens": 30,
+      "elapsed_us": 40
+    },
+    {
+      "tokens": 40,
+      "elapsed_us": 50
+    },
+    {
+      "tokens": 50,
+      "elapsed_us": 150
+    }
+  ],
+  "decode_elapsed_us": [
+    15,
+    15,
+    15
+  ]
+}

@@ -120,8 +120,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isSweep := r.URL.Path == "/v1/sweep"
-	if r.URL.Path != "/v1/replay" && !isSweep {
-		fail(w, http.StatusNotFound, "not_found", "use POST /v1/replay or /v1/sweep")
+	isTwin := r.URL.Path == "/v1/twin"
+	isCalibration := r.URL.Path == "/v1/calibrate"
+	if r.URL.Path != "/v1/replay" && !isSweep && !isTwin && !isCalibration {
+		fail(w, http.StatusNotFound, "not_found", "use POST /v1/replay, /v1/sweep, /v1/twin or /v1/calibrate")
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -166,6 +168,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			fail(w, http.StatusBadRequest, "invalid_request", "request body could not be read")
 		}
+		return
+	}
+	if isTwin {
+		serveTwin(ctx, w, body)
+		return
+	}
+	if isCalibration {
+		serveCalibration(ctx, w, body)
 		return
 	}
 	req, problem := parse(ctx, body, isSweep)
@@ -265,10 +275,6 @@ func strictObject(data []byte, allowed map[string]bool) (map[string]json.RawMess
 }
 
 func parse(ctx context.Context, body []byte, isSweep bool) (replayRequest, *apiError) {
-	req := replayRequest{Config: sim.DefaultConfig(), Policies: sim.Policies()}
-	bad := func(code, detail string) (replayRequest, *apiError) {
-		return replayRequest{}, &apiError{http.StatusUnprocessableEntity, code, detail}
-	}
 	allowedFields := map[string]bool{
 		"trace": true, "config": true, "policies": true, "expected_replay_sha256": true,
 	}
@@ -276,9 +282,21 @@ func parse(ctx context.Context, body []byte, isSweep bool) (replayRequest, *apiE
 		allowedFields["configurations"] = true
 	}
 	fields, err := strictObject(body, allowedFields)
-	if err != nil || fields["trace"] == nil {
+	if err != nil {
+		return replayRequest{}, &apiError{http.StatusUnprocessableEntity, "invalid_request", "expected one JSON object with a trace array and supported fields"}
+	}
+	return parseFields(ctx, fields, isSweep)
+}
+
+func parseFields(ctx context.Context, fields map[string]json.RawMessage, isSweep bool) (replayRequest, *apiError) {
+	req := replayRequest{Config: sim.DefaultConfig(), Policies: sim.Policies()}
+	bad := func(code, detail string) (replayRequest, *apiError) {
+		return replayRequest{}, &apiError{http.StatusUnprocessableEntity, code, detail}
+	}
+	if fields["trace"] == nil {
 		return bad("invalid_request", "expected one JSON object with a trace array and supported fields")
 	}
+	var err error
 	if raw := fields["config"]; raw != nil {
 		allowed := make(map[string]bool)
 		typ := reflect.TypeOf(req.Config)

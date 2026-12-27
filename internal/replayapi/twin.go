@@ -1,0 +1,314 @@
+package replayapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"net/http"
+	"strings"
+	"unicode"
+
+	"prefill-lab/internal/experiment"
+	"prefill-lab/internal/sim"
+	"prefill-lab/internal/workload"
+)
+
+const (
+	partsPerMillion = 1_000_000
+	maxTwinConditions = 4
+	maxTwinFleets = 4
+	maxTwinScenarios = 32
+	maxHourlyMicrousd = 100_000_000 // $100/replica-hour; user-supplied, not market data
+	microsPerHour = 3_600_000_000
+)
+
+type trafficCondition struct {
+	Name string `json:"name"`
+	ArrivalScalePPM int64 `json:"arrival_scale_ppm"`
+}
+
+type fleetOption struct {
+	Name string
+	Config sim.Config
+	HourlyMicrousd int64
+}
+
+type twinScenario struct {
+	ID int `json:"id"`
+	Fleet string `json:"fleet"`
+	Config sim.Config `json:"config"`
+	HourlyMicrousd int64 `json:"replica_hourly_cost_microusd"`
+	Result sim.Result `json:"result"`
+	CostMicrousd uint64 `json:"modeled_cost_microusd_ceil"`
+	CostPerSLO *uint64 `json:"modeled_cost_per_slo_request_microusd_ceil"`
+	Eligible bool `json:"eligible"`
+	Pareto bool `json:"pareto"`
+	DominatedBy int `json:"dominated_by,omitempty"`
+}
+
+type twinCondition struct {
+	Condition trafficCondition `json:"condition"`
+	Fingerprint string `json:"replay_input_sha256"`
+	Scenarios []twinScenario `json:"scenarios"`
+	Frontier []int `json:"frontier_ids"`
+}
+
+type twinReport struct {
+	SchemaVersion int `json:"schema_version"`
+	Kind string `json:"kind"`
+	Model string `json:"model"`
+	CostModel string `json:"cost_model"`
+	SourceFingerprint string `json:"source_replay_sha256"`
+	HashScope string `json:"replay_input_hash_scope"`
+	Objectives []string `json:"pareto_objectives"`
+	Conditions []twinCondition `json:"conditions"`
+}
+
+func serveTwin(ctx context.Context, w http.ResponseWriter, body []byte) {
+	reject := func(code, detail string) { fail(w, http.StatusUnprocessableEntity, code, detail) }
+	cancelled := func() { fail(w, http.StatusGatewayTimeout, "replay_cancelled", "request deadline or cancellation reached") }
+	fields, err := strictObject(body, map[string]bool{
+		"trace":true, "config":true, "policies":true, "expected_replay_sha256":true, "conditions":true, "fleets":true,
+	})
+	if err != nil {
+		reject("invalid_request", "expected one JSON object with trace, conditions and fleets")
+		return
+	}
+	req, issue := parseFields(ctx, fields, false)
+	if ctx.Err() != nil { cancelled(); return }
+	if issue != nil { fail(w, issue.Status, issue.Code, issue.Detail); return }
+	conditions, err := readConditions(fields["conditions"])
+	if err != nil {
+		reject("invalid_conditions", err.Error())
+		return
+	}
+	fleets, err := readFleets(fields["fleets"], req.Config)
+	if err != nil {
+		reject("invalid_fleets", err.Error())
+		return
+	}
+	count := len(conditions)*len(fleets)*len(req.Policies)
+	if count > maxTwinScenarios {
+		reject("twin_limit", "at most 32 condition/fleet/policy scenarios")
+		return
+	}
+	var tokens int64
+	for _, request := range req.Trace {
+		n := int64(request.Prompt)+int64(request.Output)
+		tokens += n
+		if tokens > int64(MaxReplayTokens/count) {
+			reject("work_limit", "combined prompt/output tokens across all scenarios exceed one million")
+			return
+		}
+	}
+	// Check every candidate before simulation. An infeasible memory plan is
+	// a rejected experiment, not fabricated latency or a silently lost row.
+	for _, fleet := range fleets {
+		if fleet.Config.ActiveKVTokens == 0 { continue }
+		for _, request := range req.Trace {
+			if int64(request.Prompt)+int64(request.Output) > fleet.Config.ActiveKVTokens {
+				reject("infeasible_fleet", "a trace request exceeds a fleet's active KV reservation")
+				return
+			}
+		}
+	}
+	source, err := workload.ReplayFingerprint(ctx, req.Config.BlockTokens, req.Trace)
+	if err != nil { cancelled(); return }
+	if req.Expected != "" && source != req.Expected {
+		fail(w,http.StatusConflict,"fingerprint_mismatch","replay input does not match expected SHA-256")
+		return
+	}
+	out := twinReport{
+		SchemaVersion:1, Kind:"infrastructure_twin", Model:"virtual_clock_simulation",
+		CostModel:"constant_allocated_replicas_times_simulated_hours_times_operator_price",
+		SourceFingerprint:source, HashScope:workload.ReplayHashScope,
+		Objectives: []string{"min:p95_ttft_us","min:p95_end_to_end_us","max:slo_requests_per_second","min:modeled_cost_per_slo_request"},
+		Conditions: make([]twinCondition,0,len(conditions)),
+	}
+	for _, r := range req.Trace { if r.Output>1 { out.Objectives=append(out.Objectives,"min:p95_tpot_us"); break } }
+	id := 0
+	for _, condition := range conditions {
+		trace := compressArrivals(req.Trace,condition.ArrivalScalePPM)
+		hash, err := workload.ReplayFingerprint(ctx,req.Config.BlockTokens,trace)
+		if err != nil { cancelled(); return }
+		report := twinCondition{Condition:condition,Fingerprint:hash,Scenarios:make([]twinScenario,0,len(fleets)*len(req.Policies))}
+		for _, fleet := range fleets {
+			for _, policy := range req.Policies {
+				result, err := sim.Replay(ctx,fleet.Config,trace,policy)
+				if err != nil {
+					if ctx.Err()!=nil { cancelled() } else { fail(w,http.StatusInternalServerError,"replay_failed","simulator could not complete the experiment") }
+					return
+				}
+				id++
+				s := twinScenario{ID:id,Fleet:fleet.Name,Config:fleet.Config,HourlyMicrousd:fleet.HourlyMicrousd,Result:result,Eligible:result.SLOMet>0}
+				if !fillCosts(&s) {
+					fail(w,http.StatusInternalServerError,"cost_overflow","modeled cost exceeds supported integer range")
+					return
+				}
+				report.Scenarios=append(report.Scenarios,s)
+			}
+		}
+		report.Frontier=costFrontier(report.Scenarios)
+		out.Conditions=append(out.Conditions,report)
+	}
+	if ctx.Err()!=nil { cancelled(); return }
+	writeJSON(w,http.StatusOK,out)
+}
+
+// Compress inter-arrival spacing relative to the first request. The workload
+// and tenant/prefix relationships remain immutable; the virtual arrivals
+// cannot increase because scale is at most one million. Split multiplication
+// into quotient/remainder to avoid int64 overflow near MaxArrivalUS.
+func compressArrivals(source []sim.Request, scale int64) []sim.Request {
+	out := make([]sim.Request,len(source))
+	first := source[0].At
+	for i,r := range source {
+		delta := r.At-first
+		r.At = first+(delta/partsPerMillion)*scale+(delta%partsPerMillion)*scale/partsPerMillion
+		out[i]=r
+	}
+	return out
+}
+
+func label(s string) bool {
+	if len(s)<1 || len(s)>48 || strings.TrimSpace(s)!=s { return false }
+	for _,c := range s { if unicode.IsControl(c) || c=='\uFFFD' { return false } }
+	return true
+}
+
+func rawList(raw json.RawMessage, maximum int) ([]json.RawMessage,error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	start,err:=dec.Token()
+	if err!=nil || start!=json.Delim('[') { return nil,fmt.Errorf("expected a nonempty array") }
+	var out []json.RawMessage
+	for dec.More() {
+		if len(out)>=maximum { return nil,fmt.Errorf("too many entries; maximum %d",maximum) }
+		var item json.RawMessage
+		if dec.Decode(&item)!=nil { return nil,fmt.Errorf("invalid array entry") }
+		out=append(out,item)
+	}
+	if _,err:=dec.Token();err!=nil||len(out)==0 { return nil,fmt.Errorf("expected a nonempty array") }
+	return out,nil
+}
+
+func readConditions(raw json.RawMessage) ([]trafficCondition,error) {
+	items,err:=rawList(raw,maxTwinConditions)
+	if err!=nil { return nil,err }
+	out:=make([]trafficCondition,0,len(items))
+	names:=make(map[string]bool)
+	scales:=make(map[int64]bool)
+	for _,item:=range items {
+		fields,err:=strictObject(item,map[string]bool{"name":true,"arrival_scale_ppm":true})
+		var c trafficCondition
+		if err!=nil||len(fields)!=2||json.Unmarshal(item,&c)!=nil||!label(c.Name)||c.ArrivalScalePPM<100_000||c.ArrivalScalePPM>partsPerMillion {
+			return nil,fmt.Errorf("condition requires name and arrival_scale_ppm between 100000 and 1000000")
+		}
+		if names[c.Name]||scales[c.ArrivalScalePPM] { return nil,fmt.Errorf("condition names and scales must be distinct") }
+		names[c.Name],scales[c.ArrivalScalePPM]=true,true
+		out=append(out,c)
+	}
+	if !scales[partsPerMillion] { return nil,fmt.Errorf("include an unmodified baseline condition (1000000 ppm)") }
+	return out,nil
+}
+
+func readFleets(raw json.RawMessage,base sim.Config) ([]fleetOption,error) {
+	items,err:=rawList(raw,maxTwinFleets)
+	if err!=nil{return nil,err}
+	allowedFields:=map[string]bool{"name":true,"replica_hourly_cost_microusd":true,"overrides":true}
+	allowedOverrides:=map[string]bool{
+		"replicas":true,"prefill_replicas":true,"batch_size":true,"cache_blocks_per_replica":true,
+		"active_kv_tokens_per_replica":true,"kv_bypass_limit":true,"prefill_tokens_per_step":true,
+		"prefill_tokens_per_second":true,"step_overhead_us":true,"decode_step_us":true,
+		"fabric_mib_per_second":true,"fabric_latency_us":true,
+	}
+	out:=make([]fleetOption,0,len(items))
+	names:=make(map[string]bool)
+	for _,item:=range items {
+		fields,err:=strictObject(item,allowedFields)
+		f:=fleetOption{Config:base}
+		if err!=nil||fields["name"]==nil||fields["replica_hourly_cost_microusd"]==nil||
+			json.Unmarshal(fields["name"],&f.Name)!=nil||!label(f.Name)||
+			json.Unmarshal(fields["replica_hourly_cost_microusd"],&f.HourlyMicrousd)!=nil||
+			f.HourlyMicrousd<1||f.HourlyMicrousd>maxHourlyMicrousd {
+			return nil,fmt.Errorf("fleet requires name and positive price in micro-USD per replica-hour (max 100000000)")
+		}
+		if names[f.Name] { return nil,fmt.Errorf("fleet names must be distinct") }
+		names[f.Name]=true
+		if overrides:=fields["overrides"];overrides!=nil {
+			if _,err:=strictObject(overrides,allowedOverrides);err!=nil||json.Unmarshal(overrides,&f.Config)!=nil {
+				return nil,fmt.Errorf("fleet overrides may only adjust replica, scheduling, memory, compute or fabric model parameters")
+			}
+		}
+		if f.Config.Validate()!=nil||f.Config.Replicas>MaxReplicas||f.Config.BatchSize>MaxBatch||f.Config.CacheBlocks>MaxCacheBlocks {
+			return nil,fmt.Errorf("fleet configuration exceeds model or service limits")
+		}
+		out=append(out,f)
+	}
+	return out,nil
+}
+
+// Calculate exact rational USD micro-unit costs. Even valid int64 timing
+// values can produce a numerator exceeding 64 bits, so use big.Int.
+func costNumerator(s twinScenario) *big.Int {
+	n:=big.NewInt(s.Result.SimulatedUS)
+	n.Mul(n,big.NewInt(int64(s.Config.Replicas)))
+	return n.Mul(n,big.NewInt(s.HourlyMicrousd))
+}
+
+func ceilRatio(n,den *big.Int)(uint64,bool) {
+	var quotient,remainder big.Int
+	quotient.QuoRem(n,den,&remainder)
+	if remainder.Sign()>0 { quotient.Add(&quotient,big.NewInt(1)) }
+	return quotient.Uint64(),quotient.IsUint64()
+}
+
+func fillCosts(s *twinScenario) bool {
+	if s.Result.SimulatedUS<=0 { return false }
+	n:=costNumerator(*s)
+	cost,ok:=ceilRatio(n,big.NewInt(microsPerHour))
+	if !ok{return false}
+	s.CostMicrousd=cost
+	if s.Eligible {
+		den:=big.NewInt(int64(s.Result.SLOMet))
+		den.Mul(den,big.NewInt(microsPerHour))
+		per,ok:=ceilRatio(n,den)
+		if !ok{return false}
+		s.CostPerSLO=&per
+	}
+	return true
+}
+
+func costDominates(a,b twinScenario) bool {
+	if !a.Eligible||!b.Eligible{return false}
+	goodput:=experiment.CompareGoodput(a.Result,b.Result)
+	left:=costNumerator(a)
+	left.Mul(left,big.NewInt(int64(b.Result.SLOMet)))
+	right:=costNumerator(b)
+	right.Mul(right,big.NewInt(int64(a.Result.SLOMet)))
+	cost:=left.Cmp(right)
+	if a.Result.TTFT.P95>b.Result.TTFT.P95||a.Result.EndToEnd.P95>b.Result.EndToEnd.P95||goodput<0||cost>0{return false}
+	strict:=a.Result.TTFT.P95<b.Result.TTFT.P95||a.Result.EndToEnd.P95<b.Result.EndToEnd.P95||goodput>0||cost<0
+	if a.Result.TokenSpacing!=nil&&b.Result.TokenSpacing!=nil{
+		if a.Result.TokenSpacing.TPOT.P95>b.Result.TokenSpacing.TPOT.P95{return false}
+		strict=strict||a.Result.TokenSpacing.TPOT.P95<b.Result.TokenSpacing.TPOT.P95
+	}
+	return strict
+}
+
+// Never rank rows from different offered traffic conditions against each
+// other: they are separate counterfactual workloads. Zero-compliant rows
+// remain visible but cannot be recommended.
+func costFrontier(rows []twinScenario) []int {
+	out:=make([]int,0,len(rows))
+	for i:=range rows{
+		rows[i].DominatedBy=0
+		for j:=range rows{
+			if i!=j&&costDominates(rows[j],rows[i]){rows[i].DominatedBy=rows[j].ID;break}
+		}
+		rows[i].Pareto=rows[i].Eligible&&rows[i].DominatedBy==0
+		if rows[i].Pareto{out=append(out,rows[i].ID)}
+	}
+	return out
+}
