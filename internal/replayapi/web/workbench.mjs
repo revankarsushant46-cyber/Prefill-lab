@@ -302,9 +302,30 @@ function renderCondition(i){
     tbody.append(row);
   }
   table.append(tbody);const wrap=element("div",null,"table-wrap");wrap.append(table);body.append(wrap);
+  renderSLOEvidence(body,condition);
   renderMemoryEvidence(body,condition);
   if(condition.transformed_burst_window)renderPhaseEvidence(body,condition);
   $("fingerprint").textContent="Source replay SHA-256: "+state.report.source_replay_sha256+" · Condition: "+condition.replay_input_sha256;
+}
+function renderSLOEvidence(body,condition){
+  const section=element("section",null,"memory-evidence");
+  section.append(element("h3","SLO failure attribution"));
+  section.append(element("p","Counts are per request. A request can violate more than one objective, so the three criterion columns may overlap. Distinct failures equal requests minus SLO passes; disabled TPOT contributes zero failures.","chart-note"));
+  const table=element("table",null,"slo-table");
+  table.setAttribute("aria-label","Per-request SLO failure attribution");
+  const head=element("thead"),hr=element("tr");
+  ["Fleet · policy","Failed requests","TTFT misses","Completion misses","TPOT misses","Multiple criteria"].forEach(label=>{const th=element("th",label);th.scope="col";hr.append(th)});
+  head.append(hr);table.append(head);
+  const rows=element("tbody");
+  for(const s of condition.scenarios){
+    const r=s.result,b=r.slo_failures;
+    if(!b)continue;
+    const tr=element("tr",null,s.pareto?"frontier-row":"");
+    ["#"+s.id+" "+s.fleet+" · "+r.policy,fmt(b.any)+" / "+fmt(r.requests),fmt(b.ttft),fmt(b.end_to_end),fmt(b.tpot),fmt(b.multiple)].forEach(v=>tr.append(element("td",v)));
+    rows.append(tr);
+  }
+  table.append(rows);
+  const wrap=element("div",null,"table-wrap");wrap.append(table);section.append(wrap);body.append(section);
 }
 function renderMemoryEvidence(body,condition){
   const section=element("section",null,"memory-evidence");

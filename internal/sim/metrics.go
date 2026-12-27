@@ -20,6 +20,7 @@ type Result struct {
 	CacheHitPercent    float64             `json:"prompt_tokens_reused_pct"`
 	Evictions          int64               `json:"cache_evictions"`
 	SLOMet             int                 `json:"slo_met"`
+	SLOFailures        SLOFailureBreakdown `json:"slo_failures"`
 	SLOPercent         float64             `json:"slo_met_pct"`
 	Goodput            float64             `json:"slo_requests_per_second"`
 	SimulatedUS        int64               `json:"simulated_us"`
@@ -29,6 +30,32 @@ type Result struct {
 	ActiveKV           ActiveKVResult      `json:"active_kv"`
 	TokenSpacing       *TokenSpacingResult `json:"token_spacing,omitempty"`
 	Split              *SplitResult        `json:"split,omitempty"`
+}
+
+// SLOFailureBreakdown counts exact per-request violations. Individual
+// criteria overlap, so use Any for distinct failed requests and Multiple
+// for requests failing more than one criterion.
+type SLOFailureBreakdown struct {
+	Any       int            `json:"any"`
+	TTFT      int            `json:"ttft"`
+	EndToEnd  int            `json:"end_to_end"`
+	TPOT      int            `json:"tpot"`
+	Multiple  int            `json:"multiple"`
+	Patterns  map[string]int `json:"patterns"`
+}
+
+func (b *SLOFailureBreakdown) record(c Config, ttft, e2e, tpot int64, output int) bool {
+	var mask uint8
+	if ttft > c.TTFTTargetUS { b.TTFT++; mask |= 1 }
+	if e2e > c.E2ETargetUS { b.EndToEnd++; mask |= 2 }
+	if c.TPOTTargetUS > 0 && output > 1 && tpot > c.TPOTTargetUS { b.TPOT++; mask |= 4 }
+	if mask == 0 { return true }
+	b.Any++
+	if mask & (mask-1) != 0 { b.Multiple++ }
+	if b.Patterns == nil { b.Patterns = make(map[string]int, 7) }
+	names := [...]string{"", "ttft", "end_to_end", "ttft+end_to_end", "tpot", "ttft+tpot", "end_to_end+tpot", "ttft+end_to_end+tpot"}
+	b.Patterns[names[mask]]++
+	return false
 }
 
 // TokenSpacingResult summarizes per-request generation pacing. One-token
@@ -85,7 +112,7 @@ type measurements struct {
 
 func newMeasurements(policy Policy, count, spacingCount int, config Config) measurements {
 	m := measurements{
-		result:   Result{Policy: policy, ActiveKV: ActiveKVResult{CapacityTokensPerReplica: config.ActiveKVTokens}},
+		result:   Result{Policy: policy, SLOFailures: SLOFailureBreakdown{Patterns: make(map[string]int)}, ActiveKV: ActiveKVResult{CapacityTokensPerReplica: config.ActiveKVTokens}},
 		ttft:     make([]int64, 0, count),
 		e2e:      make([]int64, 0, count),
 		queue:    make([]int64, 0, count),
