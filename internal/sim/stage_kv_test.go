@@ -35,7 +35,7 @@ func TestAsymmetricStageKVAdmissionAnalytic(t *testing.T){
 	}
 	// Legacy common capacity 5 correctly cannot fit the decode stage.
 	legacy:=config;legacy.PrefillKVTokens=0;legacy.DecodeKVTokens=0
-	if _,err:=Replay(context.Background(),legacy,trace,RoundRobin);err==nil||!strings.Contains(err.Error(),"decode active KV"){
+	if _,err:=Replay(context.Background(),legacy,trace,RoundRobin);err==nil||!strings.Contains(err.Error(),"requires 8 active KV tokens"){
 		t.Fatalf("legacy infeasible decode reservation accepted: %v",err)
 	}
 	// Increasing the two actual budgets removes memory-induced admission

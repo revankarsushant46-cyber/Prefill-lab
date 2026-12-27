@@ -117,7 +117,7 @@ func (c Config) kvCapacity(s stage) int64 {
 // prompt plus the known output length. Prefix reuse does not reduce these
 // conservative active reservations.
 func (c Config) CheckActiveKV(prompt,output int) error {
-	if c.PrefillReplicas > 0 {
+	if c.PrefillReplicas > 0 && (c.PrefillKVTokens>0||c.DecodeKVTokens>0) {
 		if cap:=c.EffectivePrefillKVTokens();cap>0&&int64(prompt)>cap{
 			return fmt.Errorf("requires %d prefill active KV tokens but capacity is %d",prompt,cap)
 		}
