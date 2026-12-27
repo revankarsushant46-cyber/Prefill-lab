@@ -5,14 +5,14 @@ const $ = id => document.getElementById(id);
 const browserLocal=document.documentElement.dataset.runtime==="wasm";
 const state = {view:"scenario",trace:demoTrace(), scale:500000, report:null, fit:null, active:null, revision:0};
 const fleetDefaults = [
-  {name:"Nominal fleet",tag:"Colocated baseline",replicas:8,split:0,kv:32768,batch:24,cache:4096,price:2,prefillPrice:2},
-  {name:"Capacity loss",tag:"Sustained unavailable replicas",replicas:6,split:0,kv:16384,batch:24,cache:4096,price:2,prefillPrice:2},
-  {name:"Split serving",tag:"Prefill + decode pools",replicas:8,split:4,kv:32768,batch:24,cache:4096,price:2,prefillPrice:2}
+  {name:"Nominal fleet",tag:"Colocated baseline",replicas:8,split:0,kv:32768,batch:24,cache:4096,price:2,prefillPrice:2,prefillKV:0,decodeKV:0},
+  {name:"Capacity loss",tag:"Sustained unavailable replicas",replicas:6,split:0,kv:16384,batch:24,cache:4096,price:2,prefillPrice:2,prefillKV:0,decodeKV:0},
+  {name:"Split serving",tag:"Prefill + decode pools",replicas:8,split:4,kv:32768,batch:24,cache:4096,price:2,prefillPrice:2,prefillKV:0,decodeKV:0}
 ];
 const numericFields = [
   ["replicas","Replicas",1,16,1],["split","Prefill-only",0,15,1],
   ["kv","Active KV tokens",0,1099511627776,1],["batch","Batch",1,128,1],
-  ["cache","Reusable blocks",0,8192,1],["price","USD / replica-hour",0.000001,100,0.000001],["prefillPrice","Prefill USD / replica-hour",0.000001,100,0.000001]
+  ["cache","Reusable blocks",0,8192,1],["price","USD / replica-hour",0.000001,100,0.000001],["prefillPrice","Prefill USD / replica-hour",0.000001,100,0.000001],["prefillKV","Prefill KV cap (0 inherits)",0,1099511627776,1],["decodeKV","Decode KV cap (0 inherits)",0,1099511627776,1]
 ];
 const fmt = n => Number(n).toLocaleString("en-US",{maximumFractionDigits:2});
 const ms = n => Number(n/1000).toLocaleString("en-US",{maximumFractionDigits:3})+" ms";
@@ -40,6 +40,12 @@ function renderDiagram(card,index) {
   con.replaceChildren();
   const prefillField=$("fleet-"+index+"-prefillPrice");
   if(prefillField){const active=Number($("fleet-"+index+"-split").value)>0;prefillField.parentElement.hidden=!active;prefillField.disabled=!active;$("fleet-"+index+"-price").labels[0].textContent=active?"Decode USD / replica-hour":"USD / replica-hour";}
+  const splitActive=Number($("fleet-"+index+"-split").value)>0;
+  for(const key of ["prefillKV","decodeKV"]){
+    const field=$("fleet-"+index+"-"+key);
+    if(field){field.parentElement.hidden=!splitActive;field.disabled=!splitActive}
+  }
+  if($("fleet-"+index+"-kv"))$("fleet-"+index+"-kv").labels[0].textContent=splitActive?"Shared KV fallback":"Active KV tokens";
   const count=Number($("fleet-"+index+"-replicas").value);
   const split=Number($("fleet-"+index+"-split").value);
   if(!Number.isInteger(count)||count<1||count>16||!Number.isInteger(split)||split<0||split>=count){
@@ -106,15 +112,25 @@ function payload() {
     if(split>=replicas)throw new Error(f.name+" must leave at least one decode replica.");
     const price=Math.round(val("price",0.000001,100,false)*1000000);
     const pricing=split?{prefill_hourly_cost_microusd:Math.round(val("prefillPrice",0.000001,100,false)*1000000),decode_hourly_cost_microusd:price}:{replica_hourly_cost_microusd:price};
+    const stageKV={};
+    if(split){const p=val("prefillKV",0,1099511627776),d=val("decodeKV",0,1099511627776);if(p)stageKV.prefill_active_kv_tokens_per_replica=p;if(d)stageKV.decode_active_kv_tokens_per_replica=d;}
     return {name:f.name,...pricing,
-      overrides:{replicas,prefill_replicas:split,active_kv_tokens_per_replica:val("kv",0,1099511627776),
+      overrides:{replicas,prefill_replicas:split,active_kv_tokens_per_replica:val("kv",0,1099511627776),...stageKV,
         batch_size:val("batch",1,128),cache_blocks_per_replica:val("cache",0,8192)}};
   });
   const stats=traceStats(state.trace),count=policies.length*conditions.length*fleets.length;
   if(count>32||(stats.prompt+stats.output)*count>1000000)
     throw new Error("This workload and scenario count exceed the local service budget. Use fewer policies or a smaller trace.");
-  for(const f of fleets) if(f.overrides.active_kv_tokens_per_replica && state.trace.some(r=>r.prompt_tokens+r.output_tokens>f.overrides.active_kv_tokens_per_replica))
-    throw new Error(f.name+" cannot fit at least one whole request in its active KV reservation.");
+  for(const f of fleets){
+    const o=f.overrides,shared=o.active_kv_tokens_per_replica;
+    if(o.prefill_replicas){
+      const p=o.prefill_active_kv_tokens_per_replica||shared,d=o.decode_active_kv_tokens_per_replica||shared;
+      if(p&&state.trace.some(r=>r.prompt_tokens>p))throw new Error(f.name+" prefill KV capacity cannot fit a prompt.");
+      if(d&&state.trace.some(r=>r.prompt_tokens+r.output_tokens>d))throw new Error(f.name+" decode KV capacity cannot fit a whole request.");
+    }else if(shared&&state.trace.some(r=>r.prompt_tokens+r.output_tokens>shared)){
+      throw new Error(f.name+" cannot fit at least one whole request in its active KV reservation.");
+    }
+  }
   const config={prefill_tokens_per_second:readNumber("prefill-rate",1,1000000000),
     step_overhead_us:readNumber("overhead",0,1000000000),decode_step_us:readNumber("decode-step",1,1000000000),
     ttft_target_us:readNumber("ttft-slo",1,1000000)*1000,e2e_target_us:readNumber("e2e-slo",1,1000000)*1000,
@@ -286,8 +302,32 @@ function renderCondition(i){
     tbody.append(row);
   }
   table.append(tbody);const wrap=element("div",null,"table-wrap");wrap.append(table);body.append(wrap);
+  renderMemoryEvidence(body,condition);
   if(condition.transformed_burst_window)renderPhaseEvidence(body,condition);
   $("fingerprint").textContent="Source replay SHA-256: "+state.report.source_replay_sha256+" · Condition: "+condition.replay_input_sha256;
+}
+function renderMemoryEvidence(body,condition){
+  const section=element("section",null,"memory-evidence");
+  section.append(element("h3","Memory and queue diagnostics"));
+  section.append(element("p","Peak active reserved tokens / effective per-replica limit, not physical VRAM. Prefill reserves prompt tokens; decode and colocated workers reserve prompt plus known output. Blocked steps count model iterations where admission could not fit.","chart-note"));
+  const table=element("table",null,"memory-table");
+  table.setAttribute("aria-label","Stage active KV capacity and queue diagnostics");
+  const head=element("thead"),hr=element("tr");
+  ["Fleet · policy","Prefill peak / cap","Decode or shared peak / cap","Memory-blocked steps","p95 queued time","p95 KV transfer"].forEach(label=>{const th=element("th",label);th.scope="col";hr.append(th)});
+  head.append(hr);table.append(head);
+  const rows=element("tbody");
+  const peak=(used,cap)=>fmt(used??0)+" / "+(cap?fmt(cap):"unbounded");
+  for(const s of condition.scenarios){
+    const r=s.result,m=r.active_kv,split=r.split;
+    const tr=element("tr",null,s.pareto?"frontier-row":"");
+    const blocked=split?fmt(m.memory_blocked_admission_steps)+" total · P "+fmt(m.memory_blocked_prefill_admission_steps??0)+" / D "+fmt(m.memory_blocked_decode_admission_steps??0):fmt(m.memory_blocked_admission_steps);
+    const values=["#"+s.id+" "+s.fleet+" · "+r.policy,split?peak(m.peak_prefill_reserved_tokens_per_replica,m.prefill_capacity_tokens_per_replica):"N/A",
+      split?peak(m.peak_decode_reserved_tokens_per_replica,m.decode_capacity_tokens_per_replica):peak(m.peak_reserved_tokens_per_replica,m.capacity_tokens_per_replica),
+      blocked,ms(r.queue.p95_us),split?ms(split.kv_transfer.p95_us):"N/A"];
+    values.forEach(v=>tr.append(element("td",v)));rows.append(tr);
+  }
+  table.append(rows);
+  const wrap=element("div",null,"table-wrap");wrap.append(table);section.append(wrap);body.append(section);
 }
 function renderPhaseEvidence(body,condition){
   const section=element("section",null,"phase-evidence");

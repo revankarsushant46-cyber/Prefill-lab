@@ -230,3 +230,5 @@ h1{font-size:2rem;font-weight:760;letter-spacing:-.035em}
 .results,#model-notes{scroll-margin-top:80px}
 
 @media(max-width:720px){.table-wrap{padding-bottom:2px;scrollbar-color:#a7b9ca #edf1f6}}
+
+.memory-evidence{margin-top:23px;scroll-margin-top:80px}.memory-evidence h3{font-size:1.125rem;margin:0 0 8px;font-weight:700;letter-spacing:-.015em}.memory-evidence .chart-note{margin-bottom:12px}

@@ -2,7 +2,7 @@
 
 Prefill Lab is a local-first digital-twin workbench for LLM inference
 infrastructure engineers and students who need to compare routing,
-scheduling, fleet capacity and memory pressure before deploying hardware.
+scheduling, fleet capacity and asymmetric stage memory pressure before deploying hardware.
 
 **Job:** choose one fixed fleet and routing policy that satisfies the desired
 coverage under each modeled traffic condition, then compare exact

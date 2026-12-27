@@ -18,9 +18,9 @@ not decorative imagery or fictitious metrics.
 - First viewport: real sizing question with illustrative topology,
   actual trace histogram from metadata, traffic stress, optional bounded
   compute/fabric sensitivity controls and routing inputs.
-  Configure separates fleet layouts and expandable model timing.
+  Configure separates fleet layouts, optional split-stage KV capacities and expandable model timing.
 - Compare shows cross-condition qualification, exact minimax cost and
-  per-condition Pareto evidence. Tables scroll independently on phones.
+  per-condition Pareto evidence and actual memory/queue diagnostics. Tables scroll independently on phones.
   Edits retain previous report with explicit staleness status. Empty,
   no-qualified, tied, cancelled and completed states convey their meaning.
 - Full-width desktop workstation with matching 16–24px header and content

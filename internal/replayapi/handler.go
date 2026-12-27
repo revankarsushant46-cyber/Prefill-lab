@@ -387,8 +387,14 @@ func parseFields(ctx context.Context, fields map[string]json.RawMessage, isSweep
 	var tokens int64
 	for _, r := range req.Trace {
 		n := int64(r.Prompt) + int64(r.Output)
-		if checkBaseKV && req.Config.ActiveKVTokens > 0 && n > req.Config.ActiveKVTokens {
-			return bad("invalid_trace", "a request exceeds the configured active KV capacity")
+		if checkBaseKV {
+			// Sweeps can override stage capacities and topology. Validate
+			// every effective candidate rather than the unused base only.
+			for _,cfg:=range req.Configurations{
+				if cfg.CheckActiveKV(r.Prompt,r.Output)!=nil{
+					return bad("invalid_trace","a request exceeds an effective stage active KV capacity")
+				}
+			}
 		}
 		tokens += n
 		if tokens > budget {
@@ -410,6 +416,7 @@ func parseConfigurations(raw json.RawMessage, base sim.Config) ([]sim.Config, *a
 	allowed := map[string]bool{
 		"batch_size": true, "prefill_tokens_per_step": true,
 		"kv_bypass_limit": true, "prefill_replicas": true,
+		"active_kv_tokens_per_replica":true,"prefill_active_kv_tokens_per_replica":true,"decode_active_kv_tokens_per_replica":true,
 	}
 	var configs []sim.Config
 	seen := make(map[sim.Config]bool)
@@ -423,7 +430,7 @@ func parseConfigurations(raw json.RawMessage, base sim.Config) ([]sim.Config, *a
 		}
 		cfg := base
 		if _, err := strictObject(overrides, allowed); err != nil || json.Unmarshal(overrides, &cfg) != nil {
-			return bad("invalid_configurations", "sweep overrides may only change batch_size, prefill_tokens_per_step, kv_bypass_limit or prefill_replicas")
+			return bad("invalid_configurations", "sweep overrides may only change batch size, prefill budget/split or active KV capacities/backfill")
 		}
 		if cfg.Validate() != nil || cfg.BatchSize > MaxBatch {
 			return bad("invalid_configurations", "configuration override out of range or inconsistent")

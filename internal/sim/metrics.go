@@ -43,9 +43,13 @@ type TokenSpacingResult struct {
 type ActiveKVResult struct {
 	CapacityTokensPerReplica int64   `json:"capacity_tokens_per_replica"`
 	PeakTokensPerReplica     int64   `json:"peak_reserved_tokens_per_replica"`
+	PrefillCapacityTokensPerReplica int64 `json:"prefill_capacity_tokens_per_replica,omitempty"`
+	DecodeCapacityTokensPerReplica int64 `json:"decode_capacity_tokens_per_replica,omitempty"`
 	PeakPrefillTokens        int64   `json:"peak_prefill_reserved_tokens_per_replica,omitempty"`
 	PeakDecodeTokens         int64   `json:"peak_decode_reserved_tokens_per_replica,omitempty"`
 	BlockedAdmissionSteps    int64   `json:"memory_blocked_admission_steps"`
+	BlockedPrefillAdmissionSteps int64 `json:"memory_blocked_prefill_admission_steps,omitempty"`
+	BlockedDecodeAdmissionSteps int64 `json:"memory_blocked_decode_admission_steps,omitempty"`
 	BlockedReplicaUS         float64 `json:"memory_blocked_replica_us"`
 	BackfilledAdmissions     int64   `json:"backfilled_admissions"`
 	MaxStageOvertakes        int     `json:"max_overtakes_per_request_stage"`
@@ -89,6 +93,8 @@ func newMeasurements(policy Policy, count, spacingCount int, config Config) meas
 		worstGap: make([]int64, 0, spacingCount),
 	}
 	if config.PrefillReplicas > 0 {
+		m.result.ActiveKV.PrefillCapacityTokensPerReplica=config.EffectivePrefillKVTokens()
+		m.result.ActiveKV.DecodeCapacityTokensPerReplica=config.EffectiveDecodeKVTokens()
 		m.split = &splitMeasurements{
 			result: SplitResult{
 				PrefillReplicas: config.PrefillReplicas,

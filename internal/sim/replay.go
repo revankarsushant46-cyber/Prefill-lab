@@ -106,10 +106,10 @@ func replay(ctx context.Context, config Config, requests []Request, policy Polic
 			len(r.Blocks) > r.Prompt/config.BlockTokens {
 			return Result{}, fmt.Errorf("request %d has invalid prompt, output, or prefix lengths", i+1)
 		}
-		// Every request must fit an empty decode or colocated worker. Validate
+		// Every request must fit each required empty stage. Validate
 		// before replay so a too-large queue head cannot deadlock the fleet.
-		if config.ActiveKVTokens > 0 && int64(r.Prompt)+int64(r.Output) > config.ActiveKVTokens {
-			return Result{}, fmt.Errorf("request %d requires %d active KV tokens but capacity is %d", i+1, int64(r.Prompt)+int64(r.Output), config.ActiveKVTokens)
+		if err:=config.CheckActiveKV(r.Prompt,r.Output);err!=nil{
+			return Result{},fmt.Errorf("request %d %w",i+1,err)
 		}
 		if r.Output > 1 {
 			spacingCount++
@@ -280,7 +280,7 @@ func (f *fleet) reserve(w *replica, r Request) {
 const maxBackfillLookahead = 32
 
 func (f *fleet) takeAdmissible(w *replica) (queuedRequest, bool) {
-	limit := f.config.ActiveKVTokens
+	limit := f.config.kvCapacity(w.stage)
 	fits := func(q queuedRequest) bool {
 		return limit == 0 || w.reservation(q.Request) <= limit-w.kvReserved
 	}
@@ -368,8 +368,14 @@ func (f *fleet) startStep(w *replica, now int64) error {
 		return fmt.Errorf("simulation clock overflow")
 	}
 	if memoryBlocked {
-		f.metrics.result.ActiveKV.BlockedAdmissionSteps++
-		f.metrics.result.ActiveKV.BlockedReplicaUS += float64(duration)
+		m:=&f.metrics.result.ActiveKV
+		m.BlockedAdmissionSteps++
+		m.BlockedReplicaUS += float64(duration)
+		if w.stage==prefillOnly {
+			m.BlockedPrefillAdmissionSteps++
+		} else if w.stage==decodeOnly {
+			m.BlockedDecodeAdmissionSteps++
+		}
 	}
 	w.finish = now + duration
 	w.busy = true

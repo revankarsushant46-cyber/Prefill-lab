@@ -19,6 +19,8 @@ type Config struct {
 	BatchSize        int   `json:"batch_size"`
 	CacheBlocks      int   `json:"cache_blocks_per_replica"`
 	ActiveKVTokens   int64 `json:"active_kv_tokens_per_replica"`
+	PrefillKVTokens  int64 `json:"prefill_active_kv_tokens_per_replica,omitempty"`
+	DecodeKVTokens   int64 `json:"decode_active_kv_tokens_per_replica,omitempty"`
 	KVBypassLimit    int   `json:"kv_bypass_limit"`
 	BlockTokens      int   `json:"block_tokens"`
 	PrefillBudget    int   `json:"prefill_tokens_per_step"`
@@ -53,6 +55,8 @@ func (c Config) Validate() error {
 		{"batch size", int64(c.BatchSize), 1024, 1},
 		{"cache blocks per replica", int64(c.CacheBlocks), 1_048_576, 0},
 		{"active KV token capacity per replica", c.ActiveKVTokens, 1 << 40, 0},
+		{"prefill active KV override per replica", c.PrefillKVTokens, 1 << 40, 0},
+		{"decode active KV override per replica", c.DecodeKVTokens, 1 << 40, 0},
 		{"KV bypass limit", int64(c.KVBypassLimit), 1024, 0},
 		{"block tokens", int64(c.BlockTokens), 4096, 1},
 		{"prefill budget", int64(c.PrefillBudget), 1_048_576, 1},
@@ -67,7 +71,10 @@ func (c Config) Validate() error {
 			return fmt.Errorf("%s must be between %d and %d", field.name, field.minimum, field.max)
 		}
 	}
-	if c.KVBypassLimit > 0 && c.ActiveKVTokens == 0 {
+	if c.PrefillReplicas == 0 && (c.PrefillKVTokens > 0 || c.DecodeKVTokens > 0) {
+		return fmt.Errorf("stage-specific KV capacity requires split serving")
+	}
+	if c.KVBypassLimit > 0 && c.ActiveKVTokens == 0 && c.PrefillKVTokens == 0 && c.DecodeKVTokens == 0 {
 		return fmt.Errorf("KV bypass limit requires a positive active KV token capacity")
 	}
 	if c.PrefillReplicas < 0 || c.PrefillReplicas >= c.Replicas {
@@ -83,6 +90,44 @@ func (c Config) Validate() error {
 		if c.FabricLatencyUS < 0 || c.FabricLatencyUS > 1_000_000_000 {
 			return fmt.Errorf("fabric latency must be between 0 and 1000000000 µs")
 		}
+	}
+	return nil
+}
+
+// Zero stage overrides inherit the common per-replica limit. A zero
+// effective capacity disables the limit, not actual GPU-memory accounting.
+func (c Config) EffectivePrefillKVTokens() int64 {
+	if c.PrefillKVTokens > 0 { return c.PrefillKVTokens }
+	return c.ActiveKVTokens
+}
+func (c Config) EffectiveDecodeKVTokens() int64 {
+	if c.DecodeKVTokens > 0 { return c.DecodeKVTokens }
+	return c.ActiveKVTokens
+}
+func (c Config) kvCapacity(s stage) int64 {
+	switch s {
+	case prefillOnly: return c.EffectivePrefillKVTokens()
+	case decodeOnly: return c.EffectiveDecodeKVTokens()
+	default: return c.ActiveKVTokens
+	}
+}
+
+// CheckActiveKV validates that a request can fit an empty replica at each
+// required stage. Prefill-only reserves prompt KV; decode/colocated reserves
+// prompt plus the known output length. Prefix reuse does not reduce these
+// conservative active reservations.
+func (c Config) CheckActiveKV(prompt,output int) error {
+	if c.PrefillReplicas > 0 {
+		if cap:=c.EffectivePrefillKVTokens();cap>0&&int64(prompt)>cap{
+			return fmt.Errorf("requires %d prefill active KV tokens but capacity is %d",prompt,cap)
+		}
+		if cap:=c.EffectiveDecodeKVTokens();cap>0&&int64(prompt)+int64(output)>cap{
+			return fmt.Errorf("requires %d decode active KV tokens but capacity is %d",int64(prompt)+int64(output),cap)
+		}
+		return nil
+	}
+	if c.ActiveKVTokens>0&&int64(prompt)+int64(output)>c.ActiveKVTokens{
+		return fmt.Errorf("requires %d active KV tokens but capacity is %d",int64(prompt)+int64(output),c.ActiveKVTokens)
 	}
 	return nil
 }

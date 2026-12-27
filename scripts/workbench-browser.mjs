@@ -105,6 +105,7 @@ try{
     // synthetic experiment, including split-stage prices.
     const fixture=JSON.parse(await readFile("examples/twin-api.json","utf8"));
     fixture.conditions.push({name:"Timing stress parity",arrival_scale_ppm:1000000,prefill_rate_scale_ppm:500000,decode_step_scale_ppm:2000000,fabric_rate_scale_ppm:500000});
+    fixture.fleets.push({name:"Asymmetric split parity",replica_hourly_cost_microusd:1000000,overrides:{replicas:2,prefill_replicas:1,active_kv_tokens_per_replica:5,prefill_active_kv_tokens_per_replica:4,decode_active_kv_tokens_per_replica:8}});
     const nativeResult=await fetch("http://127.0.0.1:"+port+"/v1/twin",{method:"POST",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(fixture)});
     assert.equal(nativeResult.status,200);
     const actual=await evalPage("new Promise((resolve,reject)=>{const w=new Worker('/assets/browser-worker.js');w.onmessage=({data})=>{w.terminate();resolve(data)};w.onerror=()=>{w.terminate();reject(new Error('Worker error'))};w.postMessage("+JSON.stringify({path:"/v1/twin",body:JSON.stringify(fixture)})+")})");
@@ -115,7 +116,7 @@ try{
   await evalPage("document.querySelectorAll('#policies input').forEach((el,i)=>el.checked=i<2);true");
   await click("run");
   await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')","demo twin replay");
-  assert.equal(await evalPage("document.querySelectorAll('#result-body tbody tr').length"),6);
+  assert.equal(await evalPage("document.querySelectorAll('#result-body > .table-wrap tbody tr').length"),6);
   // Wide monitors should use the available width, not centered max-width
   // content. Header and workflow follow the same bounded edge gutter.
   for(const width of [1920,2560]){
@@ -205,6 +206,30 @@ try{
     assert.deepEqual(submitted.map(r=>r.prefix_blocks),[[1,2],[1,3]]);
     assert.equal(JSON.stringify(submitted).includes("synthetic-private-name"),false);
   }
+
+  await evalPage("document.querySelector('.workflow [data-view=configure]').click()");
+  assert.equal(await evalPage("document.getElementById('fleet-0-prefillKV').disabled&&!document.getElementById('fleet-2-prefillKV').disabled"),true);
+  await value("fleet-2-replicas","2");await value("fleet-2-split","1");await value("fleet-2-kv","32");
+  await value("fleet-2-prefillKV","31");await value("fleet-2-decodeKV","68");
+  const beforeStage=requests.length;
+  await click("run");
+  await waitPage("document.getElementById('status').textContent.includes('prefill KV capacity cannot fit')","prefill prompt rejection");
+  assert.equal(requests.length,beforeStage);
+  await value("fleet-2-prefillKV","32");await value("fleet-2-decodeKV","33");
+  await click("run");
+  await waitPage("document.getElementById('status').textContent.includes('decode KV capacity cannot fit')","decode full request rejection");
+  assert.equal(requests.length,beforeStage);
+  await value("fleet-2-decodeKV","68");
+  await evalPage("document.getElementById('fleet-2-decodeKV').scrollIntoView({block:'center',behavior:'instant'})");
+  const kvUI=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-stage-kv-controls.png"),Buffer.from(kvUI.data,"base64"));
+  await click("run");
+  await waitPage("document.getElementById('status').textContent.includes('12 scenarios completed')","asymmetric active KV browser replay");
+  assert.equal(await evalPage("document.querySelectorAll('.memory-table tbody tr').length"),6);
+  assert.equal(await evalPage("document.querySelector('.memory-table').textContent.includes('32 / 32')&&document.querySelector('.memory-table').textContent.includes('/ 68')"),true);
+  if(!browserDir){const o=requests.at(-1).fleets[2].overrides;assert.equal(o.active_kv_tokens_per_replica,32);assert.equal(o.prefill_active_kv_tokens_per_replica,32);assert.equal(o.decode_active_kv_tokens_per_replica,68)}
+  console.log("Actual asymmetric stage KV result: "+await evalPage("[...document.querySelectorAll('.memory-table tbody tr')].filter(r=>r.textContent.includes('Split serving')).map(r=>r.textContent).join(' | ')"));
+  await evalPage("document.querySelector('.memory-evidence').scrollIntoView({block:'start',behavior:'instant'})");
+  const kvResult=await command("Page.captureScreenshot",{format:"png",fromSurface:true});await writeFile(screenshot.replace(/\.png$/,"-stage-kv-result.png"),Buffer.from(kvResult.data,"base64"));
 
   await evalPage("document.querySelector('.workflow [data-view=configure]').click();document.querySelector('.advanced-config summary').click();document.querySelector('.calibration summary').click()");
   await value("prefill-samples","10,20\n20,30\n30,40");
